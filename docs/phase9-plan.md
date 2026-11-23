@@ -142,6 +142,14 @@ after_send always: sink raw=2, effects=1, row sent, attempts=2), TestDBRelayStal
 TestDBRelayClaimDeadLettersOverMax, TestRelayRefusesLeaseNotAboveTimeout.
 Mutations: random key per attempt (fails crash test); unfenced failure update (fails stale-failure test); mark-sent before send.
 
+9b implementation note (2026-11-22): review r1 APPROVED with should-fixes applied. (1) The recordFailure status guard is now
+tested (TestDBRelayStaleFailureAfterDeadIgnored, TestDBRelayStaleFailureAfterSentIgnored; mutation result in the 9b report).
+(2) url.Error is stripped from last_error, so a SINK_URL path/query never lands in the DB or logs. (3) Redirects have a unit
+test; 3xx is permanent (beyond Q7: a followed redirect turns the POST into a body-less GET) and 408 is retryable. (4) Payloads
+now carry event_id and kind, set once in outbox.Writer.Enqueue (callers may not set them), so 9e's random-key red proof still
+attributes effects and 9d's keyless sender can be attributed. (5) Defaults RELAY_LEASE 10s / RELAY_SEND_TIMEOUT 5s; the lease
+must exceed the send timeout, so 9c must pass e.g. RELAY_SEND_TIMEOUT=500ms with -lease 1s. 4 tests beyond the plan.
+
 ### 9c: harness + checker (sonnet with the rule table verbatim; Opus if the lead changes any rule, or for the
 expected-set and undo-snapshot logic)
 Changes: cmd/chaos flags, second supervisor with SeedOffset, WaitOutboxIdle, RESULT/markdown fields, sim/outbox_check.go.

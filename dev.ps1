@@ -22,6 +22,7 @@ switch ($Task) {
     "migrate-down"   { go run ./cmd/migrate down }
     "receiver"       { go run ./cmd/receiver }
     "worker"         { go run ./cmd/worker }
+    "relay"          { go run ./cmd/relay }
     "naive"          { go run ./cmd/naive }
     "listen"         { stripe listen --all-snapshot --forward-to 127.0.0.1:8080/webhooks/stripe }
     "trigger"        { stripe trigger customer.created }
@@ -50,7 +51,7 @@ switch ($Task) {
         # inbox, app, change_log, admin_actions and outbox tables (and refuse if the inbox has rows they did not
         # create). Uses DATABASE_URL if set, otherwise the non-secret dev URL
         # from .env.example. The URL is never printed.
-        # Before running: stop any worker (it polls and could claim the test
+        # Before running: stop any worker or relay (they poll and could claim the test
         # rows), never run during an experiment, and make sure the inbox holds
         # only evt_dbtest_ rows (or is empty).
         if (-not $env:DATABASE_URL) {
@@ -59,17 +60,17 @@ switch ($Task) {
         $env:RELAYGUARD_DB_TESTS = "1"
         # -p 1: the packages share the same tables, so they must not run in
         # parallel or one package's TRUNCATE wipes another's rows mid-test.
-        go test -count=1 -p 1 -v ./cmd/worker/ ./internal/dbtest/ ./internal/sim/ ./internal/admin/ ./internal/adminhttp/
+        go test -count=1 -p 1 -v ./cmd/worker/ ./cmd/relay/ ./internal/dbtest/ ./internal/sim/ ./internal/admin/ ./internal/adminhttp/
         exit $LASTEXITCODE
     }
     "build" {
         # Stop at the first failure: checking only the last exit code would
         # report success after an earlier binary failed to build.
-        foreach ($name in @("worker", "naive", "chaos", "admin")) {
+        foreach ($name in @("worker", "relay", "naive", "chaos", "admin")) {
             go build -o "bin\$name.exe" "./cmd/$name"
             if ($LASTEXITCODE -ne 0) { Write-Host "build of bin\$name.exe failed"; exit $LASTEXITCODE }
         }
-        Write-Host "built bin\worker.exe, bin\naive.exe, bin\chaos.exe, bin\admin.exe"
+        Write-Host "built bin\worker.exe, bin\relay.exe, bin\naive.exe, bin\chaos.exe, bin\admin.exe"
     }
     default {
         Write-Host "Tasks:"
@@ -78,6 +79,7 @@ switch ($Task) {
         Write-Host "  migrate                apply schema (also: migrate-status, migrate-down)"
         Write-Host "  receiver               RelayGuard receiver (verify + store)"
         Write-Host "  worker                 RelayGuard worker (apply events)"
+        Write-Host "  relay                  RelayGuard outbox relay (needs SINK_URL; RELAY_LEASE, RELAY_SEND_TIMEOUT)"
         Write-Host "  naive                  NAIVE baseline receiver (same port as receiver)"
         Write-Host "  listen / trigger       Stripe CLI forwarding / test event"
         Write-Host "  send <file> [count]    sign and POST a fixture event"
@@ -86,6 +88,6 @@ switch ($Task) {
         Write-Host "  reset-data             empty app tables, inbox, change_log, admin_actions, outbox (keeps schema)"
         Write-Host "  test                   go vet + go test"
         Write-Host "  db-test                DB integration tests (TRUNCATES inbox, app, change_log, admin_actions, outbox)"
-        Write-Host "  build                  build worker, naive, chaos and admin into bin\"
+        Write-Host "  build                  build worker, relay, naive, chaos and admin into bin\"
     }
 }

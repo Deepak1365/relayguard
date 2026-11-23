@@ -72,7 +72,7 @@ Each phase is done only when its acceptance criteria are met AND the evidence is
   ("0 duplicates" = 0 duplicate effects at a consumer honouring idempotency keys; raw duplicate deliveries are measured.)
 - Status: IN PROGRESS. Approved plan: docs/phase9-plan.md (2026-11-20; Q1 yes = gated keyless naive sender, Q2-Q10 defaults).
   - [x] 9a: outbox schema (00007) + enqueue in the apply savepoint (1 review round, fixes by the lead)
-  - [ ] 9b: relay (lease, idempotency key, fault points) + synthetic sink
+  - [x] 9b: relay (lease, idempotency key, fault points) + synthetic sink (2 review rounds, fixes by sonnet + the lead)
   - [ ] 9c: harness (-outbox, relay supervisor) + outbox/effect checker
   - [ ] 9d: gated naive sender (SINK_URL)
   - [ ] 9e: CI step R3 + red proof ci-red/9e-key

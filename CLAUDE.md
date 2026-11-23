@@ -218,8 +218,49 @@ main level with origin. This Status edit is committed with 7a (step 7's first co
   target=relayguard seeds=3 failing_seeds=0 violations=0 restarts=38 hard_kills=6`; poison 1 `RESULT
   target=relayguard seeds=1 failing_seeds=0 violations=0 restarts=28 hard_kills=2` (dead=2 done=81 stale=3).
   Note: block-env.ps1 hook blocks commands containing ".Env" (e.g. cmd.Env); write such files with Write.
-  EXACT NEXT STEP: commit 9a (with docs/phase9-plan.md, CLAUDE.md, ROADMAP), ask push, then 9b (relay + sink,
-  implementer OPUS) from the plan's 9b section, then Opus review.
+  9a COMMITTED b341991 and PUSHED. CI run 44834650059 success (test 23:09:20Z->23:10:04Z, 142 TestDB* PASS,
+  0 SKIP; chaos 23:09:20Z->23:10:24Z): R1 `RESULT target=relayguard seeds=3 failing_seeds=0 violations=0
+  restarts=32 hard_kills=2`, R2 `RESULT target=relayguard seeds=1 failing_seeds=0 violations=0 restarts=28
+  hard_kills=3`, N1 `RESULT target=naive seeds=3 failing_seeds=3 violations=61 restarts=37 hard_kills=2`, all GATE
+  PASS (log: scratchpad of session ca2cddec-..., run_44834650059.log, not evidence).
+  Handoff (2026-11-20, session 9): 9b IMPLEMENTED (implementer OPUS), NOT reviewed, NOT committed. Files
+  (UNCOMMITTED; CLAUDE.md Status also goes with the 9b commit): cmd/relay/{main.go,main_test.go,relay_db_test.go},
+  internal/sink/{sink.go,sink_test.go} (SYNTHETIC), internal/outbox/outbox.go (+HeaderIdempotencyKey,
+  ParseIdempotencyKey) + outbox_test.go, dev.ps1 (build relay, `relay` task, db-test ./cmd/relay/).
+  Relay: claim own stmt FOR NO KEY UPDATE SKIP LOCKED ORDER BY next_attempt_at,id, attempts+1, token (id,attempts)
+  (no generation: outbox.attempts never resets; add one if an admin resend is ever built); attempts>8 at claim ->
+  dead fenced; 2xx mark-sent unfenced (status='pending' guard only); retryable (no response/timeout/5xx/409/429) and
+  permanent (other non-2xx, incl. 3xx: redirects not followed) fenced on attempts=$tok AND status='pending'; dead at 8.
+  No tx/lock during HTTP (TestDBRelayHoldsNoLockDuringSend). Defaults RELAY_LEASE 10s, RELAY_SEND_TIMEOUT 5s,
+  SINK_URL required. Implementer report: vet/gofmt ok, test 14 pkgs ok, build ok (bin/relay.exe), 153 TestDB*
+  (worker 33, relay 11, dbtest 7, sim 33, admin 54, adminhttp 15), -race ok on sink+relay (50 concurrent same-key
+  -> 1 effect). Mutations: random key -> relay_db_test.go:416; unfenced failure -> :454; mark-sent before send ->
+  :188; extra: fenced mark-sent -> :487. 4 tests beyond plan (StaleSuccessStillMarksSent, DeadButDelivered,
+  TimeoutRetries, HoldsNoLockDuringSend). OPEN for the reviewer/user: (1) 9a payloads carry no event_id/kind, so
+  the sink attributes by parsing the key; the 9e red proof (random key) would then show effect_unexpected, not
+  effect_duplicate; options: add event_id+kind to payloads (changes 9a tests) or 9c handles unattributed keyed
+  effects; 9d's keyless naive sender needs event_id/kind in the body anyway. (2) 9c must pass RELAY_SEND_TIMEOUT
+  below -lease (e.g. 500ms with -lease 1s) or the relay refuses to start.
+  Handoff (2026-11-22, session 10): 9b review r1 (Opus) APPROVED with 3 should-fixes; USER DECISION: do all fixes
+  incl. open item 1 option (a). Applied (sonnet): recordFailure status guard now tested
+  (TestDBRelayStaleFailureAfterDeadIgnored / ...AfterSentIgnored: deadLetterCrashed lowers attempts 9->8, so a stale
+  claim-8 token matches again; only status='pending' protects); claim-token comment corrected; *url.Error stripped
+  so SINK_URL path/query never reaches last_error/logs; TestSendDoesNotFollowRedirects; 408 retryable (lead
+  choice), 3xx permanent (commented); `_, _ = io.Copy`; payloads carry event_id + kind, stamped once in
+  outbox.Writer.Enqueue (map[string]any, rejects caller-set keys; TestEnqueueRejectsReservedPayloadKeys; 9a
+  expected payloads updated); 9b implementation note added in docs/phase9-plan.md. r2 (Opus) CHANGES REQUIRED only
+  for a duplicated sameRow (pasted by a late stray process of the implementer) -> removed by the lead. Lead re-ran:
+  vet/gofmt ok, test 14 pkgs ok, db-test 155 TestDB* PASS 0 FAIL 0 SKIP (relay 13); mutation drop
+  `AND status='pending'` from recordFailure (main.go:423) fails relay_db_test.go:597 and :633 (restored, cmp ok).
+  Other mutations (implementer): no url.Error strip -> relay_db_test.go:315; no CheckRedirect -> main_test.go:132.
+  Careful: running `go test` on DB packages directly needs DATABASE_URL + RELAYGUARD_DB_TESTS=1, else they SKIP
+  silently and "pass". Open nit for 9c: sink ignores the key when the body has event_id/kind; 9c may report a
+  body/key mismatch. 9c must pass RELAY_SEND_TIMEOUT below -lease (e.g. 500ms with -lease 1s).
+  No r3 needed (the only r2 finding was the duplicate). 2026-11-22 (session 11): build ok (bin/relay.exe); smoke
+  (scratchpad smoke9b_*.txt, not evidence): crash 1-3 `RESULT target=relayguard seeds=3 failing_seeds=0 violations=0
+  restarts=35 hard_kills=5`; poison 1 `RESULT target=relayguard seeds=1 failing_seeds=0 violations=0 restarts=29
+  hard_kills=3` (dead=2 done=80 stale=4). ROADMAP 9b ticked. 9b COMMITTED (user OK). NEXT: ask push, watch CI, then 9c.
+  No agents or project processes running; dev DB reset; Postgres container up.
   Watch tip: `gh run list --commit <sha>` may be empty right after push; retry before `gh run watch`.
 - Model policy ADOPTED by the user 2026-11-14 (see Token discipline, Agent models). Conserve tokens wherever possible.
 - Incident (2026-11-13): the experiment-runner ran `taskkill /IM python.exe` to kill a stray interactive python it

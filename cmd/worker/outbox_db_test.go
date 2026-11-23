@@ -50,11 +50,11 @@ func TestDBOutboxEnqueuedWithApply(t *testing.T) {
 		kind, key, bodyQ string
 	}{
 		{cus, "welcome_email", "rg:stripe:evt_dbtest_ob_cus:welcome_email",
-			`SELECT payload = '{"to": "cus_dbtest_ob@example.test", "customer_id": "cus_dbtest_ob"}'::jsonb FROM outbox WHERE inbox_id = $1`},
+			`SELECT payload = '{"event_id": "evt_dbtest_ob_cus", "kind": "welcome_email", "to": "cus_dbtest_ob@example.test", "customer_id": "cus_dbtest_ob"}'::jsonb FROM outbox WHERE inbox_id = $1`},
 		{inv, "receipt_email", "rg:stripe:evt_dbtest_ob_inv:receipt_email",
-			`SELECT payload = '{"to": "cus_dbtest_ob@example.test", "invoice_id": "in_dbtest_ob", "credits": 25}'::jsonb FROM outbox WHERE inbox_id = $1`},
+			`SELECT payload = '{"event_id": "evt_dbtest_ob_inv", "kind": "receipt_email", "to": "cus_dbtest_ob@example.test", "invoice_id": "in_dbtest_ob", "credits": 25}'::jsonb FROM outbox WHERE inbox_id = $1`},
 		{sub, "subscription_notice", "rg:stripe:evt_dbtest_ob_sub:subscription_notice",
-			`SELECT payload = '{"to": "cus_dbtest_ob@example.test", "subscription_id": "sub_dbtest_ob", "status": "active"}'::jsonb FROM outbox WHERE inbox_id = $1`},
+			`SELECT payload = '{"event_id": "evt_dbtest_ob_sub", "kind": "subscription_notice", "to": "cus_dbtest_ob@example.test", "subscription_id": "sub_dbtest_ob", "status": "active"}'::jsonb FROM outbox WHERE inbox_id = $1`},
 	}
 	for i, c := range want {
 		r := rows[i]
