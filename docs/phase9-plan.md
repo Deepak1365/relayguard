@@ -160,6 +160,34 @@ Smoke (scratchpad): `chaos -target relayguard -seeds 1-3 -dup 0.2 -reorder 10 -s
 -supervise-relay bin/relay.exe -outbox -crash-rate 0.1 -kill-interval 2s -lease 1s -sink-lost-ack-rate 0.1
 -sink-fail-rate 0.1`. Hypothesis: 0 violations, duplicates_absorbed > 0 (if 0, report: duplicate path not exercised).
 
+**9c implementation note (2026-11-22).** Smoke 1 (relay sharing the worker's -crash-rate 0.1 / -kill-interval 2s; scratchpad
+smoke_outbox.txt, not evidence) had 1 violation on seed 3 (`RESULT target=relayguard seeds=3 failing_seeds=1 violations=1
+restarts=131 hard_kills=103 outbox_rows=241 raw_deliveries=320 effects=241 duplicates_absorbed=79 relay_restarts=176
+relay_kills=103`; seed 3 `outbox: rows=79 raw_deliveries=99 effects=79`). The saved output shows counts, not kinds: the
+implementer reported the kind as outbox_dead (receipt_email of evt_s3_00058, last_error a 503 after 8 attempts) from a DB
+look that was not saved to a file. Effects = rows on seed 3 with only 1 violation is consistent with the sink having that
+effect (otherwise effect_missing would also count). Smoke 1 may have run on an earlier build: worker hard_kills equals
+relay_kills (103), as if both kill timers were seeded alike, which the final kill-timer offset should prevent (not verified). The user chose to keep outbox_dead a violation (checker rule unchanged) and lighten the relay's faults
+instead: new flags -relay-crash-rate and -relay-kill-interval (default: inherit the worker's; an explicit 0 overrides;
+need -supervise-relay). Header line and results meta show the effective relay values only when the relay is supervised.
+Smoke 2 with `-relay-crash-rate 0.05 -relay-kill-interval 5s` (scratchpad, not evidence): seeds 1-3
+`RESULT target=relayguard seeds=3 failing_seeds=0 violations=0 restarts=46 hard_kills=14 outbox_rows=238 raw_deliveries=292 effects=238 duplicates_absorbed=54 relay_restarts=51 relay_kills=7`;
+extra sample seeds 4-6 `RESULT target=relayguard seeds=3 failing_seeds=0 violations=0 restarts=43 hard_kills=10 outbox_rows=225 raw_deliveries=252 effects=225 duplicates_absorbed=27 relay_restarts=29 relay_kills=4`.
+Two samples of three seeds show dead is rare under this load, not that it cannot happen.
+Choices beyond the plan (review r1 judged all acceptable): RELAY_SEND_TIMEOUT = lease/2 (500ms with -lease 1s);
+sim.RelaySeedOffset 50000 for FAULT_SEED, and the relay's kill timer is seeded with Seed+offset; -outbox is refused with
+-changelog-check=false (bin/worker-phase4.exe writes no outbox), and the outbox check runs only when the changelog check
+is on; sink rates are refused without -outbox; -outbox with -target naive is refused until 9d; outbox_unexpected also
+covers rows of pending events and a kind that does not match the event type (same kind, wider status set); "notices <=
+subscription events" has no rule of its own (implied by outbox_once, the history mapping and effect_duplicate; a rule
+that cannot fire cannot have a control); the undo snapshot compares every outbox column incl. delivery state, plus sink
+effects with -outbox; the DB-side outbox rules also run without -outbox (console line says so; the results file does
+not); after a seed times out, a late send from it can show in the next seed as effect_unexpected, and because Reset
+restarts outbox ids and mark-sent matches id AND status='pending' without the key, also as effect_missing.
+Key/body mismatch at the sink (user decision 2026-11-22: option a, document only): effects are attributed by the body's
+event_id/kind; a random key per attempt surfaces as effect_duplicate (TestDBCheckOutboxSinkSide). A mismatch flag under
+effect_conflict is a Final-polish candidate.
+
 ### 9d: naive sender (sonnet)
 Changes: cmd/naive (gated sender only), outbox rules for the naive target.
 Tests: httptest unit: with SINK_URL sends once per apply, no key; unset -> no HTTP call; existing flaws intact
@@ -168,8 +196,8 @@ Smoke: naive seeds 1-3 with -outbox, hypothesis effect_duplicate > 0; N1 without
 
 ### 9e: CI (sonnet)
 ci.yml builds relay; new step R3: `chaos -target relayguard -seeds 1-2 -outbox -supervise bin/worker
--supervise-relay bin/relay -dup 0.2 -reorder 10 -crash-rate 0.1 -kill-interval 2s -lease 1s -sink-lost-ack-rate 0.1
--sink-fail-rate 0.1 -out ci-out/relayguard-outbox.md`, gated `clean 2`; upload bin/relay-supervised.log; N1
+-supervise-relay bin/relay -dup 0.2 -reorder 10 -crash-rate 0.1 -kill-interval 2s -relay-crash-rate 0.05 -relay-kill-interval 5s -lease 1s
+-sink-lost-ack-rate 0.1 -sink-fail-rate 0.1 -out ci-out/relayguard-outbox.md`, gated `clean 2`; upload bin/relay-supervised.log; N1
 unchanged (Q6); gate self-test gains a SYNTHETIC canned log with outbox fields.
 Acceptance: main green; red proof ci-red/9e-key (random key per attempt): R3 red with effect_duplicate
 (push/delete needs the user's OK).

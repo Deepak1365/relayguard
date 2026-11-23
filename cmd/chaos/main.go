@@ -6,6 +6,10 @@
 //
 // With -supervise it also runs the worker (or the naive receiver) itself,
 // crashing it at fault points and hard-killing it at random moments.
+//
+// With -outbox (phase 9) it also runs a SYNTHETIC consumer (internal/sink)
+// in-process, optionally supervises the relay (-supervise-relay), waits for
+// the outbox to drain, and checks the consumer's effects.
 package main
 
 import (
@@ -14,6 +18,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -28,6 +33,7 @@ import (
 	"github.com/Deepak1365/relayguard/internal/config"
 	"github.com/Deepak1365/relayguard/internal/db"
 	"github.com/Deepak1365/relayguard/internal/sim"
+	"github.com/Deepak1365/relayguard/internal/sink"
 )
 
 // workerMaxAttempts must match maxAttempts in cmd/worker: a dead-lettered
@@ -42,9 +48,23 @@ type runResult struct {
 	inbox       map[string]int
 	violations  []sim.Violation
 	elapsed     time.Duration
-	undo        *sim.UndoReport // nil unless -undo-all
-	undoViol    int             // violations found by the undo phase (included in violations)
-	undoSkipped bool            // -undo-all set, but skipped: events still pending (undo_skipped)
+	undo        *sim.UndoReport     // nil unless -undo-all
+	undoViol    int                 // violations found by the undo phase (included in violations)
+	undoSkipped bool                // -undo-all set, but skipped: events still pending (undo_skipped)
+	outbox      *sim.OutboxMeasures // nil unless -outbox
+}
+
+// runConfig is what every seed of one run shares.
+type runConfig struct {
+	target         string
+	cfg            sim.Config
+	opts           sim.ChaosOptions
+	retries        int
+	timeout        time.Duration
+	changeLogCheck bool
+	undoAll        string
+	sink           *sink.Sink  // nil unless -outbox
+	sinkCfg        sink.Config // fault rates; Seed is set per seed
 }
 
 func main() {
@@ -70,7 +90,23 @@ func main() {
 		"check change_log completeness and consistency (relayguard only); set false for workers built before phase 6, e.g. bin/worker-phase4.exe, which write no change_log")
 	undoAll := flag.String("undo-all", "",
 		"after each seed's forward checks, undo every done event with admin undo and check that nothing is left: newest or random (relayguard, needs -supervise)")
+	outboxOn := flag.Bool("outbox", false,
+		"run the SYNTHETIC consumer (sink) in-process, wait for the outbox to drain and check its effects (relayguard)")
+	sinkAddr := flag.String("sink-addr", "127.0.0.1:8091", "listen address of the in-process sink (with -outbox)")
+	superviseRelay := flag.String("supervise-relay", "", "built relay for the harness to run, crash and restart (needs -outbox, relayguard)")
+	sinkFailRate := flag.Float64("sink-fail-rate", 0, "probability the sink answers 503 before recording a request (0 to 1, needs -outbox)")
+	sinkLostAckRate := flag.Float64("sink-lost-ack-rate", 0, "probability the sink records a request, then answers 500 (0 to 1, needs -outbox)")
+	relayCrashRate := flag.Float64("relay-crash-rate", 0,
+		"crash probability for the supervised relay, 0 to 1 (default: same as -crash-rate; needs -supervise-relay)")
+	relayKillInterval := flag.Duration("relay-kill-interval", 0,
+		"average time between hard kills of the relay (default: same as -kill-interval; 0 = none; needs -supervise-relay)")
 	flag.Parse()
+
+	// flag.Visit lists only flags given on the command line. An explicit
+	// -relay-kill-interval 0 (no kills) must differ from "not given" (inherit
+	// the worker's value), which no sentinel value could express safely.
+	relaySet := map[string]bool{}
+	flag.Visit(func(f *flag.Flag) { relaySet[f.Name] = true })
 
 	if *target != "relayguard" && *target != "naive" {
 		log.Fatalf("-target must be relayguard or naive, got %q", *target)
@@ -84,6 +120,14 @@ func main() {
 	if err := validateUndoAll(*undoAll, *target, *changeLogCheck, *supervise); err != nil {
 		log.Fatal(err)
 	}
+	oo := outboxOptions{enabled: *outboxOn, target: *target, superviseRelay: *superviseRelay,
+		failRate: *sinkFailRate, lostAckRate: *sinkLostAckRate, changeLogCheck: *changeLogCheck, lease: *lease,
+		relayCrashRate: *relayCrashRate, relayKillInterval: *relayKillInterval,
+		relayCrashRateSet: relaySet["relay-crash-rate"], relayKillIntervalSet: relaySet["relay-kill-interval"]}
+	if err := validateOutbox(oo); err != nil {
+		log.Fatal(err)
+	}
+	oo.resolveRelayFaults(*crashRate, *killInterval)
 	seeds, err := parseSeeds(*seedsFlag, *seed)
 	if err != nil {
 		log.Fatal(err)
@@ -101,7 +145,24 @@ func main() {
 		log.Fatalf("database: %v", err)
 	}
 
-	var sup *sim.Supervisor
+	// The sink starts before any supervised process, so the relay's first
+	// send finds it listening. Listening here (not in a goroutine) makes a
+	// busy -sink-addr fail the run at once.
+	var snk *sink.Sink
+	var sinkSrv *http.Server
+	sinkURL := ""
+	if *outboxOn {
+		ln, err := net.Listen("tcp", *sinkAddr)
+		if err != nil {
+			log.Fatalf("sink: listen on %s: %v (is another chaos run using it? change -sink-addr)", *sinkAddr, err)
+		}
+		snk = sink.New(sink.Config{})
+		sinkSrv = &http.Server{Handler: snk, ReadHeaderTimeout: 5 * time.Second}
+		go sinkSrv.Serve(ln) //nolint:errcheck // returns ErrServerClosed on Close
+		sinkURL = "http://" + ln.Addr().String() + "/"
+	}
+
+	var sup, relaySup *sim.Supervisor
 	if *supervise != "" {
 		if _, err := os.Stat(*supervise); err != nil {
 			log.Fatalf("cannot find %s: build it first with .\\dev.ps1 build", *supervise)
@@ -114,13 +175,45 @@ func main() {
 		if *poison > 0 {
 			sup.ExtraEnv = append(sup.ExtraEnv, "FAULT_POISON=1")
 		}
+		// The worker ignores SINK_URL; it is passed so the supervised
+		// process sees the same consumer as the relay (9d's naive sender
+		// will read it).
+		if sinkURL != "" {
+			sup.ExtraEnv = append(sup.ExtraEnv, "SINK_URL="+sinkURL)
+		}
 		if err := sup.Start(); err != nil {
 			log.Fatalf("supervisor: %v", err)
+		}
+	}
+	if *superviseRelay != "" {
+		if _, err := os.Stat(*superviseRelay); err != nil {
+			log.Fatalf("cannot find %s: build it first with .\\dev.ps1 build", *superviseRelay)
+		}
+		// Crash rate and kill interval default to the worker's but can be
+		// lightened (-relay-*): the relay dies after 8 faulted attempts in
+		// a row, so a shared load can dead-letter a row. Same lease; its
+		// own fault stream (SeedOffset) so the two never crash in lockstep.
+		relaySup = &sim.Supervisor{
+			Path: *superviseRelay, LogPath: filepath.Join("bin", "relay-supervised.log"),
+			CrashRate: oo.relayCrashRate, KillInterval: oo.relayKillInterval, Seed: seeds[0], SeedOffset: sim.RelaySeedOffset,
+			ExtraEnv: relayEnv(sinkURL, *lease),
+		}
+		if err := relaySup.Start(); err != nil {
+			if sup != nil {
+				sup.Stop()
+			}
+			log.Fatalf("relay supervisor: %v", err)
 		}
 	}
 	exit := func(code int) {
 		if sup != nil {
 			sup.Stop()
+		}
+		if relaySup != nil {
+			relaySup.Stop()
+		}
+		if sinkSrv != nil {
+			sinkSrv.Close()
 		}
 		pool.Close()
 		os.Exit(code)
@@ -137,16 +230,23 @@ func main() {
 	cfg.MaxInvoices = *maxInvoices
 	opts := sim.ChaosOptions{DuplicateRate: *dup, ReorderWindow: *reorder, Poison: *poison}
 
-	fmt.Printf("target=%s seeds=%d-%d customers=%d dup=%.2f reorder=%d poison=%d crash-rate=%.2f kill-interval=%s supervise=%q\n",
-		*target, seeds[0], seeds[len(seeds)-1], *customers, *dup, *reorder, *poison, *crashRate, *killInterval, *supervise)
+	fmt.Printf("target=%s seeds=%d-%d customers=%d dup=%.2f reorder=%d poison=%d crash-rate=%.2f kill-interval=%s supervise=%q%s\n",
+		*target, seeds[0], seeds[len(seeds)-1], *customers, *dup, *reorder, *poison, *crashRate, *killInterval, *supervise,
+		relayHeaderSuffix(oo))
 	fmt.Println(strings.TrimPrefix(changeLogCheckLine(*target, *changeLogCheck), "- "))
 	if *undoAll != "" {
 		fmt.Println(strings.TrimPrefix(undoAllLine(*undoAll), "- "))
 	}
+	// Console only: the results file gains its outbox line only with -outbox,
+	// so files of other runs keep their established format.
+	fmt.Println(strings.TrimPrefix(outboxCheckLine(*target, *changeLogCheck, oo), "- "))
 
+	rc := runConfig{target: *target, cfg: cfg, opts: opts, retries: *providerRetries, timeout: *timeout,
+		changeLogCheck: *changeLogCheck, undoAll: *undoAll, sink: snk,
+		sinkCfg: sink.Config{FailRate: *sinkFailRate, LostAckRate: *sinkLostAckRate}}
 	var results []runResult
 	for _, s := range seeds {
-		r, err := runOne(ctx, pool, sender, *target, s, cfg, opts, *providerRetries, *timeout, *changeLogCheck, *undoAll)
+		r, err := runOne(ctx, pool, sender, rc, s)
 		if err != nil {
 			log.Print(err)
 			exit(2)
@@ -158,6 +258,10 @@ func main() {
 	restarts, kills := 0, 0
 	if sup != nil {
 		restarts, kills = sup.Restarts(), sup.Kills()
+	}
+	relayRestarts, relayKills := 0, 0
+	if relaySup != nil {
+		relayRestarts, relayKills = relaySup.Restarts(), relaySup.Kills()
 	}
 	failing, total, undone, undoRefusals, undoSkipped := 0, 0, 0, 0, 0
 	for _, r := range results {
@@ -180,8 +284,14 @@ func main() {
 	if *undoAll != "" {
 		undoResult = undoResultFields(undone, undoRefusals, undoSkipped)
 	}
-	fmt.Printf("RESULT target=%s seeds=%d failing_seeds=%d violations=%d restarts=%d hard_kills=%d%s\n",
-		*target, len(results), failing, total, restarts, kills, undoResult)
+	// Likewise the outbox fields appear only with -outbox (the CI gate parses
+	// fields by name, so appending is safe; TestResultLineWithoutOutbox pins
+	// the old format).
+	outboxResult := ""
+	if *outboxOn {
+		outboxResult = outboxResultFields(sumOutbox(results), relayRestarts, relayKills)
+	}
+	fmt.Println(resultLine(*target, len(results), failing, total, restarts, kills, undoResult+outboxResult))
 
 	if *out != "" {
 		// -lease only reaches a worker the harness starts itself; with an
@@ -198,10 +308,17 @@ func main() {
 		if *undoAll != "" {
 			meta = append(meta, undoAllLine(*undoAll))
 		}
+		if *outboxOn {
+			meta = append(meta, outboxCheckLine(*target, *changeLogCheck, oo),
+				relayMetaLine(oo, relayRestarts, relayKills))
+		}
 		if *supervise != "" {
 			meta = append(meta, "- Worker binary: "+binaryBuildInfo(*supervise))
 		}
-		if err := writeMarkdown(*out, *target, meta, results, failing, total, restarts, kills, *undoAll != ""); err != nil {
+		if *superviseRelay != "" {
+			meta = append(meta, "- Relay binary: "+binaryBuildInfo(*superviseRelay))
+		}
+		if err := writeMarkdown(*out, *target, meta, results, failing, total, restarts, kills, *undoAll != "", *outboxOn); err != nil {
 			log.Printf("writing %s: %v", *out, err)
 		} else {
 			fmt.Printf("wrote %s\n", *out)
@@ -213,21 +330,34 @@ func main() {
 	exit(0)
 }
 
-func runOne(ctx context.Context, pool *pgxpool.Pool, sender *sim.Sender, target string, seed int64,
-	cfg sim.Config, opts sim.ChaosOptions, retries int, timeout time.Duration, changeLogCheck bool, undoAll string) (runResult, error) {
-
-	events := sim.Generate(seed, cfg)
+func runOne(ctx context.Context, pool *pgxpool.Pool, sender *sim.Sender, rc runConfig, seed int64) (runResult, error) {
+	target, opts, timeout, changeLogCheck, undoAll := rc.target, rc.opts, rc.timeout, rc.changeLogCheck, rc.undoAll
+	events := sim.Generate(seed, rc.cfg)
 	exp := sim.Model(events)
 	plan := sim.Plan(events, seed, opts)
 	if err := sim.Reset(ctx, pool); err != nil {
 		return runResult{}, fmt.Errorf("reset: %w", err)
 	}
+	// The relay is idle here (the previous seed waited for the outbox), so
+	// nothing of the previous seed reaches the emptied sink. After a previous
+	// seed's timeout a late send could still arrive; it would show as
+	// effect_unexpected (another seed's event), next to that seed's failure.
+	// Also, sim.Reset restarts outbox ids and the relay marks sent by id AND
+	// status='pending' (no key check), so such a late send could mark the next
+	// seed's same-id row sent: effect_missing, not only effect_unexpected
+	// (possible later relay change: also match idempotency_key).
+	if rc.sink != nil {
+		sc := rc.sinkCfg
+		sc.Seed = seed
+		rc.sink.Reset(sc)
+	}
 
 	start := time.Now()
 	r := runResult{seed: seed, events: len(events), deliveries: len(plan)}
-	r.stats = sim.Deliver(sender, plan, retries)
+	r.stats = sim.Deliver(sender, plan, rc.retries)
 
 	var extra []sim.Violation
+	var snap *sink.Snapshot // the sink after the outbox drained; nil without -outbox
 	if target == "relayguard" {
 		counts, _, err := sim.WaitIdle(ctx, pool, timeout)
 		if err != nil {
@@ -237,6 +367,16 @@ func runOne(ctx context.Context, pool *pgxpool.Pool, sender *sim.Sender, target 
 			return r, fmt.Errorf("inbox is empty after delivery: is the RelayGuard receiver (not the naive one) running?")
 		}
 		r.inbox = counts
+		// The worker enqueues while it applies, so the outbox can only drain
+		// after the inbox has. A timeout is not an error: the rows still
+		// pending are reported as outbox_not_sent by the check below.
+		if rc.sink != nil {
+			if _, _, err := sim.WaitOutboxIdle(ctx, pool, timeout); err != nil {
+				return r, fmt.Errorf("waiting for relay: %w", err)
+			}
+			s := rc.sink.Snapshot()
+			snap = &s
+		}
 		if n := counts["pending"]; n > 0 {
 			extra = append(extra, sim.Violation{Kind: "unprocessed_event", Subject: "inbox", Detail: fmt.Sprintf("%d events still pending (is a worker running?)", n)})
 		}
@@ -280,6 +420,18 @@ func runOne(ctx context.Context, pool *pgxpool.Pool, sender *sim.Sender, target 
 				return r, fmt.Errorf("change log check: %w", err)
 			}
 			extra = append(extra, clv...)
+			// The outbox check rides on the same switch: -changelog-check=false
+			// exists for workers built before phase 6 (bin/worker-phase4.exe),
+			// which write no outbox either. Its DB rules run without -outbox
+			// too; delivery and sink rules only with it.
+			m, ov, err := sim.CheckOutbox(ctx, pool, seed, events, snap, rc.sink != nil)
+			if err != nil {
+				return r, fmt.Errorf("outbox check: %w", err)
+			}
+			if rc.sink != nil {
+				r.outbox = &m
+			}
+			extra = append(extra, ov...)
 		}
 	} else {
 		counts, err := sim.InboxCounts(ctx, pool)
@@ -308,10 +460,23 @@ func runOne(ctx context.Context, pool *pgxpool.Pool, sender *sim.Sender, target 
 		r.undoViol = 1
 		r.violations = append(r.violations, skip)
 	} else if undoAll != "" {
-		rep, uv, err := sim.UndoAll(ctx, pool, seed, undoAll)
+		// Undo must never touch the outbox or the consumer (an email cannot
+		// be unsent; no compensation in phase 9): snapshot both around the
+		// phase and compare.
+		//
+		// Without -outbox, an externally started relay could send pending
+		// rows during the undo phase and cause a false undo_outbox_changed.
+		var rep sim.UndoReport
+		var uv []sim.Violation
+		cv, err := sim.GuardedUndo(ctx, pool, seed, func() *sink.Snapshot { return sinkSnapshot(rc.sink) }, func() error {
+			var err error
+			rep, uv, err = sim.UndoAll(ctx, pool, seed, undoAll)
+			return err
+		})
 		if err != nil {
 			return r, fmt.Errorf("undo-all: %w", err)
 		}
+		uv = append(uv, cv...)
 		r.undo, r.undoViol = &rep, len(uv)
 		r.violations = append(r.violations, uv...)
 	}
@@ -339,6 +504,165 @@ func validateUndoAll(mode, target string, changeLogCheck bool, supervise string)
 		return fmt.Errorf("-undo-all needs -supervise")
 	}
 	return nil
+}
+
+// outboxOptions are the -outbox related flags, validated together.
+type outboxOptions struct {
+	enabled        bool
+	target         string
+	superviseRelay string
+	failRate       float64
+	lostAckRate    float64
+	changeLogCheck bool
+	lease          time.Duration
+
+	// Relay faults. As given on the command line until resolveRelayFaults
+	// replaces them with the effective values; the Set flags say whether the
+	// flag was given at all.
+	relayCrashRate       float64
+	relayKillInterval    time.Duration
+	relayCrashRateSet    bool
+	relayKillIntervalSet bool
+}
+
+// resolveRelayFaults fills in the effective relay fault load: the override
+// when its flag was given, else the worker's value.
+func (o *outboxOptions) resolveRelayFaults(workerRate float64, workerInterval time.Duration) {
+	if !o.relayCrashRateSet {
+		o.relayCrashRate = workerRate
+	}
+	if !o.relayKillIntervalSet {
+		o.relayKillInterval = workerInterval
+	}
+}
+
+// relayHeaderSuffix is the effective relay fault load for the header line;
+// empty without -supervise-relay so other runs' headers stay byte-identical.
+func relayHeaderSuffix(o outboxOptions) string {
+	if o.superviseRelay == "" {
+		return ""
+	}
+	return fmt.Sprintf(" relay-crash-rate=%.2f relay-kill-interval=%s", o.relayCrashRate, o.relayKillInterval)
+}
+
+// validateOutbox rejects flag combinations whose result could not mean what
+// it claims: a relay with no consumer to send to, sink fault rates that
+// would be silently ignored, and the outbox check switched off by
+// -changelog-check=false while -outbox asks for it.
+func validateOutbox(o outboxOptions) error {
+	switch {
+	case !validRate(o.failRate):
+		return fmt.Errorf("-sink-fail-rate must be between 0 and 1, got %g", o.failRate)
+	case !validRate(o.lostAckRate):
+		return fmt.Errorf("-sink-lost-ack-rate must be between 0 and 1, got %g", o.lostAckRate)
+	case (o.failRate > 0 || o.lostAckRate > 0) && !o.enabled:
+		return fmt.Errorf("-sink-fail-rate and -sink-lost-ack-rate need -outbox")
+	case o.superviseRelay != "" && !o.enabled:
+		return fmt.Errorf("-supervise-relay needs -outbox (the relay needs the sink to send to)")
+	case o.superviseRelay != "" && o.target != "relayguard":
+		return fmt.Errorf("-supervise-relay only applies to -target relayguard")
+	case o.enabled && o.target != "relayguard":
+		return fmt.Errorf("-outbox with -target %s is not supported yet (phase 9 step 9d adds the naive sender)", o.target)
+	case o.enabled && !o.changeLogCheck:
+		return fmt.Errorf("-outbox needs the outbox check, which -changelog-check=false switches off")
+	case (o.relayCrashRateSet || o.relayKillIntervalSet) && o.superviseRelay == "":
+		return fmt.Errorf("-relay-crash-rate and -relay-kill-interval need -supervise-relay")
+	case !validRate(o.relayCrashRate):
+		return fmt.Errorf("-relay-crash-rate must be between 0 and 1, got %g", o.relayCrashRate)
+	case o.relayKillInterval < 0:
+		return fmt.Errorf("-relay-kill-interval must be 0 or more, got %s", o.relayKillInterval)
+	case o.superviseRelay != "" && relaySendTimeout(o.lease) <= 0:
+		return fmt.Errorf("-lease %s is too short for the relay (its send timeout is half the lease)", o.lease)
+	}
+	return nil
+}
+
+// validRate is false for NaN too (both comparisons fail).
+func validRate(r float64) bool { return r >= 0 && r <= 1 }
+
+// relaySendTimeout is the RELAY_SEND_TIMEOUT the harness gives the relay:
+// half its lease. The relay refuses to start unless the lease is longer than
+// the send timeout (a send outliving the lease invites a second, overlapping
+// send). Half leaves the other half for the claim and the outcome update;
+// with the usual -lease 1s it is 500ms, far above a loopback round trip.
+func relaySendTimeout(lease time.Duration) time.Duration { return lease / 2 }
+
+// relayEnv is the supervised relay's environment beyond the inherited one.
+func relayEnv(sinkURL string, lease time.Duration) []string {
+	return []string{
+		"SINK_URL=" + sinkURL,
+		"RELAY_LEASE=" + lease.String(),
+		"RELAY_SEND_TIMEOUT=" + relaySendTimeout(lease).String(),
+	}
+}
+
+// outboxCheckLine says which outbox rules ran, so "0 violations" cannot be
+// read as covering more. The results file shows it only with -outbox.
+func outboxCheckLine(target string, changeLogCheck bool, o outboxOptions) string {
+	switch {
+	case target != "relayguard":
+		return "- Outbox check: n/a (the naive receiver writes no outbox)"
+	case !changeLogCheck:
+		return "- Outbox check: off (flag -changelog-check=false, for workers that write no outbox)"
+	case !o.enabled:
+		return "- Outbox check: DB side only (outbox_missing, outbox_unexpected, outbox_bad_generation; no sink, delivery not judged)"
+	}
+	return fmt.Sprintf("- Outbox check: on (outbox_* and effect_* kinds; SYNTHETIC in-process sink that honours Idempotency-Key, "+
+		"sink-fail-rate %g, sink-lost-ack-rate %g). effect_duplicate counts duplicate EFFECTS; raw duplicate deliveries are "+
+		"measured (duplicates_absorbed), not judged. Expected subscription notices come from inbox status (weaker, "+
+		"circular), cross-checked against the model for each subscription's last event only", o.failRate, o.lostAckRate)
+}
+
+// relayMetaLine describes the relay for the results file (-outbox only).
+func relayMetaLine(o outboxOptions, restarts, kills int) string {
+	if o.superviseRelay == "" {
+		return "- Relay: not supervised by the harness (lease and restarts n/a)"
+	}
+	return fmt.Sprintf("- Relay: lease %s, send timeout %s, crash-rate %.2f, kill-interval %s, process restarts %d (of which hard kills: %d)",
+		o.lease, relaySendTimeout(o.lease), o.relayCrashRate, o.relayKillInterval, restarts, kills)
+}
+
+// resultLine is the RESULT line; suffix holds the optional per-mode fields.
+func resultLine(target string, seeds, failing, total, restarts, kills int, suffix string) string {
+	return fmt.Sprintf("RESULT target=%s seeds=%d failing_seeds=%d violations=%d restarts=%d hard_kills=%d%s",
+		target, seeds, failing, total, restarts, kills, suffix)
+}
+
+// outboxResultFields is the -outbox suffix of the RESULT line.
+func outboxResultFields(m sim.OutboxMeasures, relayRestarts, relayKills int) string {
+	return fmt.Sprintf(" outbox_rows=%d raw_deliveries=%d effects=%d duplicates_absorbed=%d relay_restarts=%d relay_kills=%d",
+		m.Rows, m.RawDeliveries, m.Effects, m.Absorbed, relayRestarts, relayKills)
+}
+
+// sumOutbox adds up the seeds' outbox measures.
+func sumOutbox(results []runResult) sim.OutboxMeasures {
+	var t sim.OutboxMeasures
+	for _, r := range results {
+		if m := r.outbox; m != nil {
+			t.Rows += m.Rows
+			t.RawDeliveries += m.RawDeliveries
+			t.Effects += m.Effects
+			t.Absorbed += m.Absorbed
+			t.InjectedFailures += m.InjectedFailures
+			t.LostAcks += m.LostAcks
+		}
+	}
+	return t
+}
+
+// outboxLine is the console summary of one seed's outbox measures.
+func outboxLine(m *sim.OutboxMeasures) string {
+	return fmt.Sprintf("outbox: rows=%d raw_deliveries=%d effects=%d duplicates_absorbed=%d sink_503=%d sink_lost_acks=%d",
+		m.Rows, m.RawDeliveries, m.Effects, m.Absorbed, m.InjectedFailures, m.LostAcks)
+}
+
+// sinkSnapshot returns the sink's current record, or nil without a sink.
+func sinkSnapshot(s *sink.Sink) *sink.Snapshot {
+	if s == nil {
+		return nil
+	}
+	snap := s.Snapshot()
+	return &snap
 }
 
 // undoAllSkip says whether a seed's undo phase must be skipped: it needs the
@@ -411,6 +735,9 @@ func printRun(r runResult, examples bool) {
 	if r.undoSkipped {
 		fmt.Printf("    %s\n", undoSkippedLine())
 	}
+	if r.outbox != nil {
+		fmt.Printf("    %s\n", outboxLine(r.outbox))
+	}
 	if examples && len(r.violations) > 0 {
 		fmt.Printf("    kinds: %s\n", kindsSummary(r.violations))
 		for i, v := range r.violations {
@@ -425,7 +752,7 @@ func printRun(r runResult, examples bool) {
 
 // writeMarkdown writes a results file. meta holds extra header lines
 // (each starting with "- "), placed after the command line.
-func writeMarkdown(path, target string, meta []string, results []runResult, failing, total, restarts, kills int, undo bool) error {
+func writeMarkdown(path, target string, meta []string, results []runResult, failing, total, restarts, kills int, undo, outbox bool) error {
 	if dir := filepath.Dir(path); dir != "." {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
@@ -442,25 +769,29 @@ func writeMarkdown(path, target string, meta []string, results []runResult, fail
 	fmt.Fprintf(&b, "- Data: synthetic seeded histories on a local machine (not production traffic)\n\n")
 	fmt.Fprintf(&b, "**Seeds: %d, failing seeds: %d, violations: %d, process restarts: %d (of which hard kills: %d)**\n\n",
 		len(results), failing, total, restarts, kills)
-	b.WriteString(tableHeader(undo))
+	b.WriteString(tableHeader(undo, outbox))
 	for _, r := range results {
-		b.WriteString(tableRow(r, undo))
+		b.WriteString(tableRow(r, undo, outbox))
 	}
 	return os.WriteFile(path, []byte(b.String()), 0o644)
 }
 
 // tableHeader is the results table header. The undo columns exist only for
-// -undo-all runs, so files of other runs keep their established format.
-func tableHeader(undo bool) string {
+// -undo-all runs and the outbox columns only for -outbox runs, so files of
+// other runs keep their established format.
+func tableHeader(undo, outbox bool) string {
+	cols := []string{"Seed", "Events", "Deliveries", "Provider retries", "Gave up", "Inbox"}
 	if undo {
-		return "| Seed | Events | Deliveries | Provider retries | Gave up | Inbox | Undone | Refusals | Passes | Violations | Kinds |\n" +
-			"|---|---|---|---|---|---|---|---|---|---|---|\n"
+		cols = append(cols, "Undone", "Refusals", "Passes")
 	}
-	return "| Seed | Events | Deliveries | Provider retries | Gave up | Inbox | Violations | Kinds |\n" +
-		"|---|---|---|---|---|---|---|---|\n"
+	if outbox {
+		cols = append(cols, "Outbox rows", "Raw deliveries", "Effects", "Absorbed")
+	}
+	cols = append(cols, "Violations", "Kinds")
+	return "| " + strings.Join(cols, " | ") + " |\n" + strings.Repeat("|---", len(cols)) + "|\n"
 }
 
-func tableRow(r runResult, undo bool) string {
+func tableRow(r runResult, undo, outbox bool) string {
 	inbox := "-"
 	if r.inbox != nil {
 		inbox = formatCounts(r.inbox)
@@ -469,18 +800,25 @@ func tableRow(r runResult, undo bool) string {
 	if len(r.violations) > 0 {
 		kinds = kindsSummary(r.violations)
 	}
-	undoCols := ""
+	extraCols := ""
 	if undo {
-		undoCols = "- | - | - | "
+		extraCols = "- | - | - | "
 		if r.undoSkipped {
-			undoCols = "skipped | - | - | "
+			extraCols = "skipped | - | - | "
 		}
 		if r.undo != nil {
-			undoCols = fmt.Sprintf("%d | %d | %d | ", r.undo.Undone, r.undo.Refusals, r.undo.Passes)
+			extraCols = fmt.Sprintf("%d | %d | %d | ", r.undo.Undone, r.undo.Refusals, r.undo.Passes)
+		}
+	}
+	if outbox {
+		if m := r.outbox; m != nil {
+			extraCols += fmt.Sprintf("%d | %d | %d | %d | ", m.Rows, m.RawDeliveries, m.Effects, m.Absorbed)
+		} else {
+			extraCols += "- | - | - | - | "
 		}
 	}
 	return fmt.Sprintf("| %d | %d | %d | %d | %d | %s | %s%d | %s |\n",
-		r.seed, r.events, r.deliveries, r.stats.ProviderRetries, r.stats.GaveUp, inbox, undoCols, len(r.violations), kinds)
+		r.seed, r.events, r.deliveries, r.stats.ProviderRetries, r.stats.GaveUp, inbox, extraCols, len(r.violations), kinds)
 }
 
 func parseSeeds(spec string, single int64) ([]int64, error) {

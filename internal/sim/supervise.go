@@ -20,7 +20,12 @@ type Supervisor struct {
 	CrashRate    float64       // passed to the program as FAULT_CRASH_RATE
 	KillInterval time.Duration // average time between hard kills; 0 = none
 	Seed         int64
-	ExtraEnv     []string // e.g. WORKER_LEASE=1s, FAULT_POISON=1
+	// SeedOffset separates the fault streams of two supervisors in one run
+	// (worker and relay): FAULT_SEED is Seed*100000 + SeedOffset + starts, and
+	// the kill timer is seeded with Seed + SeedOffset. 0 keeps the streams of
+	// single-supervisor runs exactly as before.
+	SeedOffset int64
+	ExtraEnv   []string // e.g. WORKER_LEASE=1s, FAULT_POISON=1
 
 	mu     sync.Mutex
 	cmd    *exec.Cmd
@@ -54,7 +59,7 @@ func (s *Supervisor) run(ctx context.Context, logFile *os.File) {
 		cmd := exec.Command(s.Path)
 		cmd.Env = append(append(cleanEnv(), s.ExtraEnv...),
 			fmt.Sprintf("FAULT_CRASH_RATE=%g", s.CrashRate),
-			fmt.Sprintf("FAULT_SEED=%d", s.Seed*100000+int64(s.starts)))
+			fmt.Sprintf("FAULT_SEED=%d", faultSeed(s.Seed, s.SeedOffset, s.starts)))
 		cmd.Stdout = logFile
 		cmd.Stderr = logFile
 		err := cmd.Start()
@@ -80,7 +85,7 @@ func (s *Supervisor) run(ctx context.Context, logFile *os.File) {
 }
 
 func (s *Supervisor) killRandomly(ctx context.Context) {
-	rng := rand.New(rand.NewSource(s.Seed))
+	rng := rand.New(rand.NewSource(s.Seed + s.SeedOffset))
 	for {
 		wait := time.Duration(rng.Int63n(int64(2*s.KillInterval))) + time.Millisecond
 		select {
@@ -97,6 +102,19 @@ func (s *Supervisor) killRandomly(ctx context.Context) {
 		s.mu.Unlock()
 	}
 }
+
+// faultSeed is the FAULT_SEED of one start. Two supervisors in one run stay
+// apart as long as offsets differ by more than either one's starts (see
+// RelaySeedOffset).
+func faultSeed(seed, offset int64, starts int) int64 {
+	return seed*100000 + offset + int64(starts)
+}
+
+// RelaySeedOffset is the relay supervisor's SeedOffset. The worker's FAULT_SEEDs
+// are Seed*100000 + 1, 2, ...; the relay's start at Seed*100000 + 50001, so
+// they collide only after 50000 worker starts in one run (a 20-seed crash run
+// has a few hundred).
+const RelaySeedOffset = 50000
 
 // Stop kills the program and stops restarting it.
 func (s *Supervisor) Stop() {

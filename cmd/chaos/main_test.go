@@ -1,8 +1,12 @@
 package main
 
 import (
+	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Deepak1365/relayguard/internal/sim"
 )
@@ -69,22 +73,22 @@ func TestUndoAllLine(t *testing.T) {
 func TestResultsTableUndoColumns(t *testing.T) {
 	r := runResult{seed: 3, events: 10, deliveries: 12, inbox: map[string]int{"undone": 9},
 		undo: &sim.UndoReport{Undone: 9, Refusals: 4, Passes: 3}}
-	if got, want := tableRow(r, true), "| 3 | 10 | 12 | 0 | 0 | undone=9 | 9 | 4 | 3 | 0 | - |\n"; got != want {
+	if got, want := tableRow(r, true, false), "| 3 | 10 | 12 | 0 | 0 | undone=9 | 9 | 4 | 3 | 0 | - |\n"; got != want {
 		t.Errorf("undo row = %q, want %q", got, want)
 	}
 	r.undo = nil
-	if got, want := tableRow(r, false), "| 3 | 10 | 12 | 0 | 0 | undone=9 | 0 | - |\n"; got != want {
+	if got, want := tableRow(r, false, false), "| 3 | 10 | 12 | 0 | 0 | undone=9 | 0 | - |\n"; got != want {
 		t.Errorf("plain row = %q, want %q", got, want)
 	}
 	for _, undo := range []bool{false, true} {
-		cols := strings.Count(strings.SplitN(tableHeader(undo), "\n", 2)[0], "|")
+		cols := strings.Count(strings.SplitN(tableHeader(undo, false), "\n", 2)[0], "|")
 		r.undo = &sim.UndoReport{}
-		if got := strings.Count(tableRow(r, undo), "|"); got != cols {
+		if got := strings.Count(tableRow(r, undo, false), "|"); got != cols {
 			t.Errorf("undo=%v: row has %d '|', header %d", undo, got, cols)
 		}
 	}
-	if strings.Contains(tableHeader(false), "Undone") || !strings.Contains(tableHeader(true), "| Undone | Refusals | Passes |") {
-		t.Errorf("headers: %q / %q", tableHeader(false), tableHeader(true))
+	if strings.Contains(tableHeader(false, false), "Undone") || !strings.Contains(tableHeader(true, false), "| Undone | Refusals | Passes |") {
+		t.Errorf("headers: %q / %q", tableHeader(false, false), tableHeader(true, false))
 	}
 }
 
@@ -131,10 +135,207 @@ func TestUndoSkippedDisplay(t *testing.T) {
 	v, _ := undoAllSkip("newest", map[string]int{"pending": 2})
 	r := runResult{seed: 4, events: 10, deliveries: 12, inbox: map[string]int{"done": 8, "pending": 2},
 		violations: []sim.Violation{v}, undoSkipped: true, undoViol: 1}
-	if got, want := tableRow(r, true), "| 4 | 10 | 12 | 0 | 0 | done=8 pending=2 | skipped | - | - | 1 | undo_skipped=1 |\n"; got != want {
+	if got, want := tableRow(r, true, false), "| 4 | 10 | 12 | 0 | 0 | done=8 pending=2 | skipped | - | - | 1 | undo_skipped=1 |\n"; got != want {
 		t.Errorf("row = %q, want %q", got, want)
 	}
 	if got := undoSkippedLine(); !strings.Contains(got, "skipped") || !strings.Contains(got, "undone=0") {
 		t.Errorf("console line %q", got)
+	}
+}
+
+// -outbox and its companions are refused wherever the run could not mean
+// what it says. Each rejection differs from an accepted case in one input.
+func TestValidateOutbox(t *testing.T) {
+	ok := outboxOptions{enabled: true, target: "relayguard", superviseRelay: "bin/relay.exe",
+		failRate: 0.1, lostAckRate: 0.1, changeLogCheck: true, lease: time.Second}
+	cases := []struct {
+		name    string
+		change  func(o *outboxOptions)
+		wantErr string
+	}{
+		{"full", func(o *outboxOptions) {}, ""},
+		{"off", func(o *outboxOptions) { *o = outboxOptions{target: "naive", lease: time.Second} }, ""},
+		{"outbox without relay (external relay)", func(o *outboxOptions) { o.superviseRelay = "" }, ""},
+		{"rates 0 and 1", func(o *outboxOptions) { o.failRate, o.lostAckRate = 0, 1 }, ""},
+		{"relay without outbox", func(o *outboxOptions) { o.enabled, o.failRate, o.lostAckRate = false, 0, 0 }, "-supervise-relay needs -outbox"},
+		{"relay with naive", func(o *outboxOptions) { o.target = "naive" }, "-supervise-relay only applies to -target relayguard"},
+		{"outbox with naive", func(o *outboxOptions) { o.target, o.superviseRelay = "naive", "" }, "9d"},
+		{"fail rate > 1", func(o *outboxOptions) { o.failRate = 1.5 }, "-sink-fail-rate must be between 0 and 1"},
+		{"fail rate < 0", func(o *outboxOptions) { o.failRate = -0.1 }, "-sink-fail-rate must be between 0 and 1"},
+		{"fail rate NaN", func(o *outboxOptions) { o.failRate = math.NaN() }, "-sink-fail-rate must be between 0 and 1"},
+		{"lost-ack rate > 1", func(o *outboxOptions) { o.lostAckRate = 2 }, "-sink-lost-ack-rate must be between 0 and 1"},
+		{"rates without outbox", func(o *outboxOptions) { o.enabled, o.superviseRelay = false, "" }, "need -outbox"},
+		{"changelog check off", func(o *outboxOptions) { o.changeLogCheck = false }, "-changelog-check=false"},
+		{"lease too short", func(o *outboxOptions) { o.lease = time.Nanosecond }, "too short for the relay"},
+		{"relay overrides", func(o *outboxOptions) {
+			o.relayCrashRate, o.relayKillInterval, o.relayCrashRateSet, o.relayKillIntervalSet = 0.05, 5*time.Second, true, true
+		}, ""},
+		{"relay overrides 0 and 1", func(o *outboxOptions) { o.relayCrashRate, o.relayCrashRateSet = 1, true; o.relayKillIntervalSet = true }, ""},
+		{"relay crash rate without relay", func(o *outboxOptions) { o.superviseRelay, o.relayCrashRateSet = "", true }, "-relay-crash-rate and -relay-kill-interval need -supervise-relay"},
+		{"relay kill interval without relay", func(o *outboxOptions) { o.superviseRelay, o.relayKillIntervalSet = "", true }, "need -supervise-relay"},
+		{"relay crash rate > 1", func(o *outboxOptions) { o.relayCrashRate, o.relayCrashRateSet = 1.5, true }, "-relay-crash-rate must be between 0 and 1"},
+		{"relay crash rate < 0", func(o *outboxOptions) { o.relayCrashRate, o.relayCrashRateSet = -0.1, true }, "-relay-crash-rate must be between 0 and 1"},
+		{"relay crash rate NaN", func(o *outboxOptions) { o.relayCrashRate, o.relayCrashRateSet = math.NaN(), true }, "-relay-crash-rate must be between 0 and 1"},
+		{"relay kill interval < 0", func(o *outboxOptions) { o.relayKillInterval, o.relayKillIntervalSet = -time.Second, true }, "-relay-kill-interval must be 0 or more"},
+	}
+	for _, c := range cases {
+		o := ok
+		c.change(&o)
+		err := validateOutbox(o)
+		switch {
+		case c.wantErr == "" && err != nil:
+			t.Errorf("%s: %v, want accepted", c.name, err)
+		case c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr)):
+			t.Errorf("%s: %v, want an error containing %q", c.name, err, c.wantErr)
+		}
+	}
+}
+
+// The relay refuses to start unless RELAY_LEASE > RELAY_SEND_TIMEOUT; the
+// harness passes half the lease.
+func TestRelayEnv(t *testing.T) {
+	got := strings.Join(relayEnv("http://127.0.0.1:8091/", time.Second), " ")
+	want := "SINK_URL=http://127.0.0.1:8091/ RELAY_LEASE=1s RELAY_SEND_TIMEOUT=500ms"
+	if got != want {
+		t.Errorf("relayEnv = %q, want %q", got, want)
+	}
+}
+
+// Without -outbox the RESULT line keeps the exact format earlier results
+// files quote and the CI gate parses.
+func TestResultLineWithoutOutbox(t *testing.T) {
+	got := resultLine("relayguard", 3, 0, 0, 35, 4, "")
+	if want := "RESULT target=relayguard seeds=3 failing_seeds=0 violations=0 restarts=35 hard_kills=4"; got != want {
+		t.Errorf("RESULT = %q, want %q", got, want)
+	}
+	got = resultLine("relayguard", 2, 0, 0, 30, 3, undoResultFields(10, 1, 0))
+	if want := "RESULT target=relayguard seeds=2 failing_seeds=0 violations=0 restarts=30 hard_kills=3 undone=10 undo_refusals=1 undo_skipped=0"; got != want {
+		t.Errorf("RESULT = %q, want %q", got, want)
+	}
+}
+
+// With -outbox the fields are appended after the established ones, each
+// key=value once, so a by-name parser finds them all.
+func TestResultLineWithOutbox(t *testing.T) {
+	m := sim.OutboxMeasures{Rows: 70, RawDeliveries: 90, Effects: 70, Absorbed: 20}
+	got := resultLine("relayguard", 3, 0, 0, 35, 4, outboxResultFields(m, 12, 2))
+	want := "RESULT target=relayguard seeds=3 failing_seeds=0 violations=0 restarts=35 hard_kills=4" +
+		" outbox_rows=70 raw_deliveries=90 effects=70 duplicates_absorbed=20 relay_restarts=12 relay_kills=2"
+	if got != want {
+		t.Errorf("RESULT = %q, want %q", got, want)
+	}
+}
+
+// The results table without -outbox is byte-identical to the format before
+// phase 9; the outbox columns line up with their header.
+func TestResultsTableOutboxColumns(t *testing.T) {
+	if got, want := tableHeader(false, false), "| Seed | Events | Deliveries | Provider retries | Gave up | Inbox | Violations | Kinds |\n"+
+		"|---|---|---|---|---|---|---|---|\n"; got != want {
+		t.Errorf("plain header = %q, want %q", got, want)
+	}
+	if got, want := tableHeader(true, false), "| Seed | Events | Deliveries | Provider retries | Gave up | Inbox | Undone | Refusals | Passes | Violations | Kinds |\n"+
+		"|---|---|---|---|---|---|---|---|---|---|---|\n"; got != want {
+		t.Errorf("undo header = %q, want %q", got, want)
+	}
+	r := runResult{seed: 3, events: 10, deliveries: 12, inbox: map[string]int{"done": 10},
+		outbox: &sim.OutboxMeasures{Rows: 9, RawDeliveries: 11, Effects: 9, Absorbed: 2}}
+	if got, want := tableRow(r, false, false), "| 3 | 10 | 12 | 0 | 0 | done=10 | 0 | - |\n"; got != want {
+		t.Errorf("plain row = %q, want %q", got, want)
+	}
+	if got, want := tableRow(r, false, true), "| 3 | 10 | 12 | 0 | 0 | done=10 | 9 | 11 | 9 | 2 | 0 | - |\n"; got != want {
+		t.Errorf("outbox row = %q, want %q", got, want)
+	}
+	for _, undo := range []bool{false, true} {
+		for _, ob := range []bool{false, true} {
+			cols := strings.Count(strings.SplitN(tableHeader(undo, ob), "\n", 2)[0], "|")
+			for _, m := range []*sim.OutboxMeasures{nil, {}} {
+				r.outbox = m
+				if got := strings.Count(tableRow(r, undo, ob), "|"); got != cols {
+					t.Errorf("undo=%v outbox=%v measures=%v: row has %d '|', header %d", undo, ob, m != nil, got, cols)
+				}
+			}
+		}
+	}
+}
+
+// A results file of a run without -outbox has no outbox line or column.
+func TestWriteMarkdownWithoutOutbox(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "r.md")
+	r := runResult{seed: 1, events: 5, deliveries: 6, inbox: map[string]int{"done": 5}}
+	if err := writeMarkdown(path, "relayguard", []string{"- Meta: x"}, []runResult{r}, 0, 0, 1, 0, false, false); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := string(b); strings.Contains(strings.ToLower(s), "outbox") || !strings.Contains(s, tableHeader(false, false)) {
+		t.Errorf("results file without -outbox:\n%s", s)
+	}
+}
+
+// The relay inherits the worker's fault load unless its own flag was given;
+// an explicit 0 is an override (no faults), not "unset".
+func TestResolveRelayFaults(t *testing.T) {
+	cases := []struct {
+		name         string
+		o            outboxOptions
+		wantRate     float64
+		wantInterval time.Duration
+	}{
+		{"inherit both", outboxOptions{}, 0.1, 2 * time.Second},
+		{"override both", outboxOptions{relayCrashRate: 0.05, relayKillInterval: 5 * time.Second,
+			relayCrashRateSet: true, relayKillIntervalSet: true}, 0.05, 5 * time.Second},
+		{"override rate only", outboxOptions{relayCrashRate: 0.05, relayCrashRateSet: true}, 0.05, 2 * time.Second},
+		{"override interval only", outboxOptions{relayKillInterval: 5 * time.Second, relayKillIntervalSet: true}, 0.1, 5 * time.Second},
+		{"explicit zero overrides", outboxOptions{relayCrashRateSet: true, relayKillIntervalSet: true}, 0, 0},
+	}
+	for _, c := range cases {
+		o := c.o
+		o.resolveRelayFaults(0.1, 2*time.Second)
+		if o.relayCrashRate != c.wantRate || o.relayKillInterval != c.wantInterval {
+			t.Errorf("%s: got rate %g interval %s, want %g %s", c.name, o.relayCrashRate, o.relayKillInterval, c.wantRate, c.wantInterval)
+		}
+	}
+}
+
+// Header and results file stay byte-identical without -supervise-relay and
+// show the effective relay load with it.
+func TestRelayFaultsInHeaderAndMeta(t *testing.T) {
+	if got := relayHeaderSuffix(outboxOptions{enabled: true, relayCrashRate: 0.3}); got != "" {
+		t.Errorf("header suffix without relay = %q, want empty", got)
+	}
+	if got := relayMetaLine(outboxOptions{lease: time.Second}, 0, 0); strings.Contains(got, "crash-rate") {
+		t.Errorf("meta line without relay = %q", got)
+	}
+	o := outboxOptions{superviseRelay: "r", lease: time.Second, relayCrashRate: 0.05, relayKillInterval: 5 * time.Second}
+	if got, want := relayHeaderSuffix(o), " relay-crash-rate=0.05 relay-kill-interval=5s"; got != want {
+		t.Errorf("header suffix = %q, want %q", got, want)
+	}
+	if got := relayMetaLine(o, 3, 1); !strings.Contains(got, "crash-rate 0.05, kill-interval 5s") {
+		t.Errorf("meta line = %q", got)
+	}
+}
+
+func TestOutboxCheckLine(t *testing.T) {
+	on := outboxOptions{enabled: true, failRate: 0.1, lostAckRate: 0.2}
+	cases := []struct {
+		target    string
+		changeLog bool
+		o         outboxOptions
+		want      string
+	}{
+		{"naive", true, outboxOptions{}, "n/a"},
+		{"relayguard", false, outboxOptions{}, "off"},
+		{"relayguard", true, outboxOptions{}, "DB side only"},
+		{"relayguard", true, on, "sink-fail-rate 0.1, sink-lost-ack-rate 0.2"},
+	}
+	for _, c := range cases {
+		if got := outboxCheckLine(c.target, c.changeLog, c.o); !strings.HasPrefix(got, "- Outbox check: ") || !strings.Contains(got, c.want) {
+			t.Errorf("outboxCheckLine(%s, %v, %+v) = %q, want it to contain %q", c.target, c.changeLog, c.o, got, c.want)
+		}
+	}
+	if got := relayMetaLine(outboxOptions{superviseRelay: "r", lease: time.Second}, 5, 1); !strings.Contains(got, "send timeout 500ms") {
+		t.Errorf("relayMetaLine = %q", got)
 	}
 }

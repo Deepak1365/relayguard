@@ -259,7 +259,21 @@ main level with origin. This Status edit is committed with 7a (step 7's first co
   No r3 needed (the only r2 finding was the duplicate). 2026-11-22 (session 11): build ok (bin/relay.exe); smoke
   (scratchpad smoke9b_*.txt, not evidence): crash 1-3 `RESULT target=relayguard seeds=3 failing_seeds=0 violations=0
   restarts=35 hard_kills=5`; poison 1 `RESULT target=relayguard seeds=1 failing_seeds=0 violations=0 restarts=29
-  hard_kills=3` (dead=2 done=80 stale=4). ROADMAP 9b ticked. 9b COMMITTED (user OK). NEXT: ask push, watch CI, then 9c.
+  hard_kills=3` (dead=2 done=80 stale=4). ROADMAP 9b ticked. 9b COMMITTED 5d7971b and PUSHED. CI run 45090255699
+  success (test 00:41:37Z->00:42:26Z, 155 TestDB* PASS, 0 SKIP; chaos ->00:42:44Z): R1 `RESULT target=relayguard
+  seeds=3 failing_seeds=0 violations=0 restarts=33 hard_kills=2`, R2 `RESULT target=relayguard seeds=1 failing_seeds=0
+  violations=0 restarts=27 hard_kills=2` (dead=2 done=82 stale=2), N1 `RESULT target=naive seeds=3 failing_seeds=3
+  violations=60 restarts=35 hard_kills=1`, all GATE PASS (log: scratchpad of session 88db2bfb-..., not evidence).
+  9c (session 11): implementer OPUS (expected-set + undo-snapshot logic, per plan): internal/sim/outbox_check.go
+  (CheckOutbox, WaitOutboxIdle, GuardedUndo), cmd/chaos -outbox/-sink-*/-supervise-relay, Supervisor.SeedOffset.
+  Smoke 1 (relay shares worker faults) had 1 outbox_dead -> USER DECISION: keep the rule, lighter relay faults via new
+  -relay-crash-rate/-relay-kill-interval (sonnet); 0.05/5s seeds 1-3 and 4-6 0 violations (absorbed 54, 27).
+  USER DECISION: key/body mismatch at the sink = option (a), document only (0008/results; flag = Final polish).
+  Review r1 (Opus) APPROVED; should-fixes done: GuardedUndo + TestDBGuardedUndo, TestDBOutboxCheckReplayedEvent
+  (sonnet); plan note lists all beyond-plan choices, smoke-1 wording matches saved output (lead). Skipped nit: main's
+  meta-line gating untested. 161 TestDB* (sim 39). /verify ok (14 pkgs, build, chaos 1-3 `RESULT target=relayguard
+  seeds=3 failing_seeds=0 violations=0 restarts=34 hard_kills=4`). 9c COMMITTED (user OK). NEXT: ask push, watch CI
+  (R3 is not in CI until 9e), then 9d (naive sender, sonnet).
   No agents or project processes running; dev DB reset; Postgres container up.
   Watch tip: `gh run list --commit <sha>` may be empty right after push; retry before `gh run watch`.
 - Model policy ADOPTED by the user 2026-11-14 (see Token discipline, Agent models). Conserve tokens wherever possible.
