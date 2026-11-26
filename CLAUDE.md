@@ -272,9 +272,46 @@ main level with origin. This Status edit is committed with 7a (step 7's first co
   Review r1 (Opus) APPROVED; should-fixes done: GuardedUndo + TestDBGuardedUndo, TestDBOutboxCheckReplayedEvent
   (sonnet); plan note lists all beyond-plan choices, smoke-1 wording matches saved output (lead). Skipped nit: main's
   meta-line gating untested. 161 TestDB* (sim 39). /verify ok (14 pkgs, build, chaos 1-3 `RESULT target=relayguard
-  seeds=3 failing_seeds=0 violations=0 restarts=34 hard_kills=4`). 9c COMMITTED (user OK). NEXT: ask push, watch CI
-  (R3 is not in CI until 9e), then 9d (naive sender, sonnet).
+  seeds=3 failing_seeds=0 violations=0 restarts=34 hard_kills=4`). 9c COMMITTED 2ca19e1 and PUSHED. CI run 45102207025
+  success (test 02:47:39Z->02:48:27Z, 161 TestDB* PASS, 0 SKIP; chaos ->02:48:47Z): R1 `RESULT target=relayguard
+  seeds=3 failing_seeds=0 violations=0 restarts=32 hard_kills=1`, R2 `RESULT target=relayguard seeds=1 failing_seeds=0
+  violations=0 restarts=28 hard_kills=2`, N1 `RESULT target=naive seeds=3 failing_seeds=3 violations=62 restarts=35
+  hard_kills=0`, all GATE PASS. This Status edit is uncommitted, goes with 9d.
+  Handoff (2026-11-22, session 11): 9d IMPLEMENTED (sonnet) but the agent was STOPPED by the user's request right after
+  its last smoke, BEFORE its final report: no report, so its checks/mutations are UNVERIFIED. Files (UNCOMMITTED):
+  cmd/naive/main.go (M; Rule 4: only the gated keyless send is allowed, verify the hunk), cmd/naive/{sink.go,
+  sink_test.go,handler_db_test.go} (new), internal/sim/{outbox_naive.go,outbox_naive_test.go} (new),
+  cmd/chaos/{main.go,main_test.go} (M), dev.ps1 (M, probably db-test adds ./cmd/naive/: check). Scratchpad (session
+  88db2bfb-..., not evidence): smoke9d_1 naive seeds 1-3 -outbox `RESULT target=naive seeds=3 failing_seeds=3
+  violations=116 restarts=38 hard_kills=2 outbox_rows=0 raw_deliveries=297 effects=297 duplicates_absorbed=0
+  relay_restarts=0 relay_kills=0` (per-kind counts not yet checked: smoke9d_1v.txt); smoke9d_2 N1 no outbox
+  `RESULT target=naive seeds=3 failing_seeds=3 violations=62 restarts=37 hard_kills=1`; smoke9d_3 relayguard outbox
+  (relay 0.05/5s) `RESULT target=relayguard seeds=3 failing_seeds=0 violations=0 restarts=51 hard_kills=25
+  outbox_rows=240 raw_deliveries=300 effects=240 duplicates_absorbed=60 relay_restarts=55 relay_kills=9`;
+  dbtest9d.txt (tail ok). No processes running, ports 8080/8091 free, dev DB reset.
+  EXACT NEXT STEP: lead verifies 9d itself (git diff cmd/naive/main.go vs Rule 4; vet, gofmt, dev.ps1 test,
+  reset-data + db-test with TestDB* count (was 161); per-kind counts in smoke9d_1v.txt, hypothesis effect_duplicate
+  > 0; the 3 mutations from the brief: send without SINK_URL, send with a key, naive judged with relayguard notice
+  rules), fix gaps with a small sonnet follow-up if needed, then reviewer (Opus) r1, /verify, commit 9d (user OK).
   No agents or project processes running; dev DB reset; Postgres container up.
+  2026-11-26 (session 12): lead VERIFIED 9d, no gaps. naive/main.go hunk = sinkURL field + doc comment + one
+  s.notify before before_response (Rule 4 ok). vet/gofmt ok, test 15 pkgs ok, db-test 164 TestDB* PASS 0 FAIL 0 SKIP
+  (naive 3). Mutations (each restored, cmp ok): no SINK_URL gate -> TestNotifyUnsetMakesNoRequest (via nil-pool
+  panic); Idempotency-Key sent -> sink_test TestNotifySendsOnceWithoutKey + handler_db_test.go:90 (2 DB tests);
+  notice exemption dropped from unexpected -> outbox_naive_test.go:73 "notice for unknown event"; lastSub notices
+  required -> :73 "missing notice". Lead smoke (scratchpad smoke9d_lead_*, not evidence): naive 1-3 -outbox
+  `RESULT target=naive seeds=3 failing_seeds=3 violations=121 restarts=38 hard_kills=2 outbox_rows=0
+  raw_deliveries=298 effects=298 duplicates_absorbed=0 relay_restarts=0 relay_kills=0` (effect_duplicate 17/17/14,
+  effect_missing 2/3/0); N1 `RESULT target=naive seeds=3 failing_seeds=3 violations=69 restarts=40 hard_kills=2`
+  (no effect_*/Outbox lines). Review r1 (Opus) APPROVED + 4 should-fixes, USER DECISIONS: naive notices also judged
+  effect_unexpected by history+kind (plan deviation, 9d note in docs/phase9-plan.md); keep O1 sink fault rates for N9
+  with a no-retry caveat. Fixes (sonnet): superviseEnv always passes SINK_URL (empty without -outbox); failed-apply
+  step in handler_db_test; outboxCheckLine caveats; nits. r2 (Opus) APPROVED; its should-fix done by the lead:
+  Supervisor.childEnv + TestChildEnvExtraOverridesInherited (checks Cmd.Environ) and TestLoadDotEnvKeepsExistingEmptyValue;
+  mutations flipped append order -> supervise_test.go:35, dotenv `Getenv != ""` -> dotenv_test.go:26. /verify: test
+  16 pkgs ok, build ok, chaos 1-3 `RESULT target=relayguard seeds=3 failing_seeds=0 violations=0 restarts=32
+  hard_kills=2`, db-test 164 TestDB* PASS 0 FAIL 0 SKIP; receiver stopped, dev DB reset. NEXT: commit 9d (user OK),
+  push (user OK), then 9e.
   Watch tip: `gh run list --commit <sha>` may be empty right after push; retry before `gh run watch`.
 - Model policy ADOPTED by the user 2026-11-14 (see Token discipline, Agent models). Conserve tokens wherever possible.
 - Incident (2026-11-13): the experiment-runner ran `taskkill /IM python.exe` to kill a stray interactive python it

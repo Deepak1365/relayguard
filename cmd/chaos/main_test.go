@@ -159,7 +159,9 @@ func TestValidateOutbox(t *testing.T) {
 		{"rates 0 and 1", func(o *outboxOptions) { o.failRate, o.lostAckRate = 0, 1 }, ""},
 		{"relay without outbox", func(o *outboxOptions) { o.enabled, o.failRate, o.lostAckRate = false, 0, 0 }, "-supervise-relay needs -outbox"},
 		{"relay with naive", func(o *outboxOptions) { o.target = "naive" }, "-supervise-relay only applies to -target relayguard"},
-		{"outbox with naive", func(o *outboxOptions) { o.target, o.superviseRelay = "naive", "" }, "9d"},
+		{"outbox with naive, supervised", func(o *outboxOptions) { o.target, o.superviseRelay, o.supervise = "naive", "", "bin/naive.exe" }, ""},
+		{"outbox with naive, not supervised", func(o *outboxOptions) { o.target, o.superviseRelay = "naive", "" }, "-target naive needs -supervise"},
+		{"relay with naive, supervised", func(o *outboxOptions) { o.target, o.supervise = "naive", "bin/naive.exe" }, "-supervise-relay only applies to -target relayguard"},
 		{"fail rate > 1", func(o *outboxOptions) { o.failRate = 1.5 }, "-sink-fail-rate must be between 0 and 1"},
 		{"fail rate < 0", func(o *outboxOptions) { o.failRate = -0.1 }, "-sink-fail-rate must be between 0 and 1"},
 		{"fail rate NaN", func(o *outboxOptions) { o.failRate = math.NaN() }, "-sink-fail-rate must be between 0 and 1"},
@@ -198,6 +200,20 @@ func TestRelayEnv(t *testing.T) {
 	want := "SINK_URL=http://127.0.0.1:8091/ RELAY_LEASE=1s RELAY_SEND_TIMEOUT=500ms"
 	if got != want {
 		t.Errorf("relayEnv = %q, want %q", got, want)
+	}
+}
+
+// SINK_URL must always be passed, empty without -outbox: a SINK_URL in .env
+// (inherited through the harness's own environment) would otherwise switch on
+// the naive receiver's sender in runs that did not ask for it.
+func TestSuperviseEnvAlwaysPassesSinkURL(t *testing.T) {
+	got := strings.Join(superviseEnv(time.Second, false, ""), " ")
+	if want := "WORKER_LEASE=1s SINK_URL="; got != want {
+		t.Errorf("superviseEnv = %q, want %q", got, want)
+	}
+	got = strings.Join(superviseEnv(time.Second, true, "http://127.0.0.1:8091/"), " ")
+	if want := "WORKER_LEASE=1s SINK_URL=http://127.0.0.1:8091/ FAULT_POISON=1"; got != want {
+		t.Errorf("superviseEnv = %q, want %q", got, want)
 	}
 }
 
@@ -255,6 +271,44 @@ func TestResultsTableOutboxColumns(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// The naive target keeps its established RESULT line and results file without
+// -outbox (CI's N1 gate parses it); with -outbox it uses the same field names as
+// relayguard, with the honest zeros (no outbox rows, no relay).
+func TestNaiveOutputWithAndWithoutOutbox(t *testing.T) {
+	got := resultLine("naive", 3, 3, 60, 35, 1, "")
+	if want := "RESULT target=naive seeds=3 failing_seeds=3 violations=60 restarts=35 hard_kills=1"; got != want {
+		t.Errorf("RESULT = %q, want %q", got, want)
+	}
+	m := sim.OutboxMeasures{RawDeliveries: 40, Effects: 40}
+	got = resultLine("naive", 3, 3, 80, 35, 1, outboxResultFields(m, 0, 0))
+	want := "RESULT target=naive seeds=3 failing_seeds=3 violations=80 restarts=35 hard_kills=1" +
+		" outbox_rows=0 raw_deliveries=40 effects=40 duplicates_absorbed=0 relay_restarts=0 relay_kills=0"
+	if got != want {
+		t.Errorf("RESULT with outbox = %q, want %q", got, want)
+	}
+
+	path := filepath.Join(t.TempDir(), "n.md")
+	r := runResult{seed: 1, events: 5, deliveries: 6}
+	if err := writeMarkdown(path, "naive", []string{"- Meta: x"}, []runResult{r}, 0, 0, 1, 0, false, false); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := string(b); strings.Contains(strings.ToLower(s), "outbox") || !strings.Contains(s, tableHeader(false, false)) {
+		t.Errorf("naive results file without -outbox:\n%s", s)
+	}
+
+	// Console line for naive without -outbox is the old one.
+	if got := outboxCheckLine("naive", true, outboxOptions{target: "naive"}); got != "- Outbox check: n/a (the naive receiver writes no outbox)" {
+		t.Errorf("naive without -outbox: %q", got)
+	}
+	if got := relayMetaLine(outboxOptions{target: "naive", enabled: true}, 0, 0); !strings.Contains(got, "no relay") {
+		t.Errorf("naive relay meta line = %q", got)
 	}
 }
 
@@ -326,6 +380,10 @@ func TestOutboxCheckLine(t *testing.T) {
 		want      string
 	}{
 		{"naive", true, outboxOptions{}, "n/a"},
+		{"naive", true, on, "naive, sink side only"},
+		{"naive", true, on, "does not retry"},
+		{"naive", true, on, "effect_duplicate and effect_unexpected, never missing"},
+		{"naive", true, on, "does not isolate the key"},
 		{"relayguard", false, outboxOptions{}, "off"},
 		{"relayguard", true, outboxOptions{}, "DB side only"},
 		{"relayguard", true, on, "sink-fail-rate 0.1, sink-lost-ack-rate 0.2"},

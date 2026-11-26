@@ -91,7 +91,7 @@ func main() {
 	undoAll := flag.String("undo-all", "",
 		"after each seed's forward checks, undo every done event with admin undo and check that nothing is left: newest or random (relayguard, needs -supervise)")
 	outboxOn := flag.Bool("outbox", false,
-		"run the SYNTHETIC consumer (sink) in-process, wait for the outbox to drain and check its effects (relayguard)")
+		"run the SYNTHETIC consumer (sink) in-process, wait for the outbox to drain and check its effects (relayguard); with -target naive (needs -supervise) the naive receiver sends inline without keys and only effects are checked")
 	sinkAddr := flag.String("sink-addr", "127.0.0.1:8091", "listen address of the in-process sink (with -outbox)")
 	superviseRelay := flag.String("supervise-relay", "", "built relay for the harness to run, crash and restart (needs -outbox, relayguard)")
 	sinkFailRate := flag.Float64("sink-fail-rate", 0, "probability the sink answers 503 before recording a request (0 to 1, needs -outbox)")
@@ -120,7 +120,7 @@ func main() {
 	if err := validateUndoAll(*undoAll, *target, *changeLogCheck, *supervise); err != nil {
 		log.Fatal(err)
 	}
-	oo := outboxOptions{enabled: *outboxOn, target: *target, superviseRelay: *superviseRelay,
+	oo := outboxOptions{enabled: *outboxOn, target: *target, supervise: *supervise, superviseRelay: *superviseRelay,
 		failRate: *sinkFailRate, lostAckRate: *sinkLostAckRate, changeLogCheck: *changeLogCheck, lease: *lease,
 		relayCrashRate: *relayCrashRate, relayKillInterval: *relayKillInterval,
 		relayCrashRateSet: relaySet["relay-crash-rate"], relayKillIntervalSet: relaySet["relay-kill-interval"]}
@@ -170,16 +170,7 @@ func main() {
 		sup = &sim.Supervisor{
 			Path: *supervise, LogPath: filepath.Join("bin", "supervised.log"),
 			CrashRate: *crashRate, KillInterval: *killInterval, Seed: seeds[0],
-			ExtraEnv: []string{"WORKER_LEASE=" + lease.String()},
-		}
-		if *poison > 0 {
-			sup.ExtraEnv = append(sup.ExtraEnv, "FAULT_POISON=1")
-		}
-		// The worker ignores SINK_URL; it is passed so the supervised
-		// process sees the same consumer as the relay (9d's naive sender
-		// will read it).
-		if sinkURL != "" {
-			sup.ExtraEnv = append(sup.ExtraEnv, "SINK_URL="+sinkURL)
+			ExtraEnv: superviseEnv(*lease, *poison > 0, sinkURL),
 		}
 		if err := sup.Start(); err != nil {
 			log.Fatalf("supervisor: %v", err)
@@ -441,6 +432,17 @@ func runOne(ctx context.Context, pool *pgxpool.Pool, sender *sim.Sender, rc runC
 		if sum(counts) > 0 {
 			return r, fmt.Errorf("inbox has rows: the RelayGuard receiver seems to be running; use the naive one for -target naive")
 		}
+		// The naive handler sends before it answers, so in practice every
+		// send of this seed has happened once Deliver returned: no settle
+		// wait. Two cases can land later: a handler orphaned by the sender's
+		// timeout, and a POST written just before a kill. Both are bounded
+		// because errored deliveries wait for health. It writes no inbox or
+		// outbox, so only the sink-side rules run (CheckNaiveEffects).
+		if rc.sink != nil {
+			m, nv := sim.CheckNaiveEffects(events, rc.sink.Snapshot())
+			r.outbox = &m
+			extra = append(extra, nv...)
+		}
 	}
 
 	v, _, err := sim.CheckState(ctx, pool, seed, exp)
@@ -510,6 +512,7 @@ func validateUndoAll(mode, target string, changeLogCheck bool, supervise string)
 type outboxOptions struct {
 	enabled        bool
 	target         string
+	supervise      string
 	superviseRelay string
 	failRate       float64
 	lostAckRate    float64
@@ -561,8 +564,10 @@ func validateOutbox(o outboxOptions) error {
 		return fmt.Errorf("-supervise-relay needs -outbox (the relay needs the sink to send to)")
 	case o.superviseRelay != "" && o.target != "relayguard":
 		return fmt.Errorf("-supervise-relay only applies to -target relayguard")
-	case o.enabled && o.target != "relayguard":
-		return fmt.Errorf("-outbox with -target %s is not supported yet (phase 9 step 9d adds the naive sender)", o.target)
+	case o.enabled && o.target == "naive" && o.supervise == "":
+		// Only a supervised naive receiver is started with SINK_URL; an
+		// external one would send nothing and every message would be missing.
+		return fmt.Errorf("-outbox with -target naive needs -supervise (the harness passes SINK_URL to the naive receiver it starts)")
 	case o.enabled && !o.changeLogCheck:
 		return fmt.Errorf("-outbox needs the outbox check, which -changelog-check=false switches off")
 	case (o.relayCrashRateSet || o.relayKillIntervalSet) && o.superviseRelay == "":
@@ -587,6 +592,21 @@ func validRate(r float64) bool { return r >= 0 && r <= 1 }
 // with the usual -lease 1s it is 500ms, far above a loopback round trip.
 func relaySendTimeout(lease time.Duration) time.Duration { return lease / 2 }
 
+// superviseEnv is the supervised worker's or naive receiver's environment
+// beyond the inherited one. SINK_URL is ALWAYS passed, empty without -outbox:
+// this process loads .env into its own environment and the supervisor hands
+// that on, so a SINK_URL in .env would otherwise switch on the naive sender
+// in runs that never asked for -outbox. The supervisor appends ExtraEnv after
+// the inherited variables and os/exec keeps the last value of a duplicate
+// key, so the explicit (possibly empty) entry wins. The worker ignores it.
+func superviseEnv(lease time.Duration, poison bool, sinkURL string) []string {
+	env := []string{"WORKER_LEASE=" + lease.String(), "SINK_URL=" + sinkURL}
+	if poison {
+		env = append(env, "FAULT_POISON=1")
+	}
+	return env
+}
+
 // relayEnv is the supervised relay's environment beyond the inherited one.
 func relayEnv(sinkURL string, lease time.Duration) []string {
 	return []string{
@@ -600,6 +620,14 @@ func relayEnv(sinkURL string, lease time.Duration) []string {
 // read as covering more. The results file shows it only with -outbox.
 func outboxCheckLine(target string, changeLogCheck bool, o outboxOptions) string {
 	switch {
+	case target != "relayguard" && o.enabled:
+		return fmt.Sprintf("- Outbox check: naive, sink side only (SYNTHETIC in-process sink, sink-fail-rate %g, "+
+			"sink-lost-ack-rate %g). The naive receiver writes no outbox and sends each message inline WITHOUT an "+
+			"Idempotency-Key, so no outbox_* rule runs and effect_conflict cannot occur. The naive sender does not retry: "+
+			"a sink 503 shows as effect_missing and a lost ack causes no resend (no duplicate). welcome/receipt: "+
+			"effect_missing, effect_duplicate, effect_unexpected (event not in history, or wrong kind). subscription "+
+			"notices: effect_duplicate and effect_unexpected, never missing (no stale concept). The gap to RelayGuard "+
+			"combines inbox dedupe, outbox and keys; it does not isolate the key", o.failRate, o.lostAckRate)
 	case target != "relayguard":
 		return "- Outbox check: n/a (the naive receiver writes no outbox)"
 	case !changeLogCheck:
@@ -615,6 +643,9 @@ func outboxCheckLine(target string, changeLogCheck bool, o outboxOptions) string
 
 // relayMetaLine describes the relay for the results file (-outbox only).
 func relayMetaLine(o outboxOptions, restarts, kills int) string {
+	if o.target == "naive" {
+		return "- Relay: n/a (the naive receiver sends inline; there is no relay)"
+	}
 	if o.superviseRelay == "" {
 		return "- Relay: not supervised by the harness (lease and restarts n/a)"
 	}

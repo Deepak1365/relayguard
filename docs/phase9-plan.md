@@ -194,6 +194,18 @@ Tests: httptest unit: with SINK_URL sends once per apply, no key; unset -> no HT
 (doc comment naive main.go:1-10).
 Smoke: naive seeds 1-3 with -outbox, hypothesis effect_duplicate > 0; N1 without -outbox still reports violations.
 
+**9d implementation note (2026-11-26).** Review r1 (Opus) APPROVED with 4 should-fixes; the user approved both lead
+recommendations. Deviation from "Checker" (subscription notices: only effect_duplicate): naive notices are now also
+judged effect_unexpected by history and kind (event not in the history, or the wrong kind for its event type); only
+effect_missing stays off for them, because "no stale concept" justifies dropping the inbox-status and missing rules
+only. Other fixes: the supervised process always gets an explicit SINK_URL (empty without -outbox), so a SINK_URL in
+.env cannot switch on the naive sender; a DB test step pins "no send on a failed apply"; the results-file line says
+the naive sender never retries (sink 503s become effect_missing, lost acks cause no resend) and that the gap does not
+isolate the key. 9f keeps O1's sink fault rates for N9 (user choice) and must state that caveat. Notes for 9e/9f: CI N1
+runs without -outbox, so the runOne -> CheckNaiveEffects wiring is covered only by smokes and N9; naive's
+effect_missing overlaps its state violations (a lost event counts under both), so compare kinds, not totals; most
+naive effect_duplicate comes from -dup redeliveries, not crashes.
+
 ### 9e: CI (sonnet)
 ci.yml builds relay; new step R3: `chaos -target relayguard -seeds 1-2 -outbox -supervise bin/worker
 -supervise-relay bin/relay -dup 0.2 -reorder 10 -crash-rate 0.1 -kill-interval 2s -relay-crash-rate 0.05 -relay-kill-interval 5s -lease 1s

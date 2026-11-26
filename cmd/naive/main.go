@@ -11,6 +11,10 @@
 //
 // Fault points for experiments: "after_grant" (between the two invoice writes)
 // and "before_response" (writes done, 200 not yet sent, so the provider resends).
+//
+// With SINK_URL set it also sends each applied event's email/notice to the
+// sink with no idempotency key (sink.go), another deliberate flaw: a resend
+// after before_response means a second message.
 package main
 
 import (
@@ -40,6 +44,8 @@ var (
 type server struct {
 	pool   *pgxpool.Pool
 	faults *fault.Injector
+	// sinkURL is SINK_URL; empty means no side-effect send (sink.go).
+	sinkURL string
 }
 
 func main() {
@@ -68,7 +74,7 @@ func main() {
 	if faults.Enabled() {
 		log.Printf("FAULT INJECTION ON: %s", faults)
 	}
-	s := &server{pool: pool, faults: faults}
+	s := &server{pool: pool, faults: faults, sinkURL: os.Getenv("SINK_URL")}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -106,6 +112,7 @@ func (s *server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		log.Printf("FAILED %s (%s): %v", evt.ID, evt.Type, err)
 		http.Error(w, "processing failed", http.StatusInternalServerError)
 	default:
+		s.notify(r.Context(), evt)
 		s.faults.Maybe("before_response")
 		log.Printf("applied %s (%s)", evt.ID, evt.Type)
 		w.WriteHeader(http.StatusOK)

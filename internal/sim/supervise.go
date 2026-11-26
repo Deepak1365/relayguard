@@ -57,9 +57,7 @@ func (s *Supervisor) run(ctx context.Context, logFile *os.File) {
 		s.mu.Lock()
 		s.starts++
 		cmd := exec.Command(s.Path)
-		cmd.Env = append(append(cleanEnv(), s.ExtraEnv...),
-			fmt.Sprintf("FAULT_CRASH_RATE=%g", s.CrashRate),
-			fmt.Sprintf("FAULT_SEED=%d", faultSeed(s.Seed, s.SeedOffset, s.starts)))
+		cmd.Env = s.childEnv(s.starts)
 		cmd.Stdout = logFile
 		cmd.Stderr = logFile
 		err := cmd.Start()
@@ -141,6 +139,16 @@ func (s *Supervisor) Kills() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.kills
+}
+
+// childEnv is the environment of the start-th start: the inherited one, then
+// ExtraEnv, then the fault settings. Order matters: os/exec keeps the LAST
+// value of a duplicate key, so an ExtraEnv entry (e.g. an empty SINK_URL=)
+// overrides an inherited one, including one chaos loaded from .env.
+func (s *Supervisor) childEnv(start int) []string {
+	return append(append(cleanEnv(), s.ExtraEnv...),
+		fmt.Sprintf("FAULT_CRASH_RATE=%g", s.CrashRate),
+		fmt.Sprintf("FAULT_SEED=%d", faultSeed(s.Seed, s.SeedOffset, start)))
 }
 
 // cleanEnv drops the single-purpose crash switches so a leftover shell
