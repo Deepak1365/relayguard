@@ -213,6 +213,12 @@ ci.yml builds relay; new step R3: `chaos -target relayguard -seeds 1-2 -outbox -
 unchanged (Q6); gate self-test gains a SYNTHETIC canned log with outbox fields.
 Acceptance: main green; red proof ci-red/9e-key (random key per attempt): R3 red with effect_duplicate
 (push/delete needs the user's OK).
+9e implementation note (2026-11-26): deviation: R3 also passes -v (review r1 should-fix), because with more than one
+seed chaos prints violation kinds only in verbose mode; a clean run's log is unchanged. The harness already gives the
+relay SINK_URL, RELAY_LEASE and RELAY_SEND_TIMEOUT (lease/2), so the step has no env of its own. The gate is
+unchanged (it parses fields by name; outbox_*/effect_* findings count in violations= and the exit code). Expect the
+red proof to show effect_missing too if only the header key changes (the stored key never reaches the sink). Open
+nit (not done): the gate does not require outbox fields in R3's RESULT line, so dropping -outbox would go unnoticed.
 
 ### 9f: evidence + docs (experiment-runner sonnet, reviewer, interview-coach sonnet)
 Clean tree (worker, relay, naive, chaos vcs.modified=false); reset-data before each run; never alongside db-test.

@@ -91,7 +91,8 @@ jobs:
   # mean its counts are not comparable to the committed results/.
   chaos:
     runs-on: ubuntu-24.04
-    # A cap, not a measurement: chaos itself caps each seed at 3 minutes.
+    # A cap, not a measurement: chaos caps each seed at 3 minutes (an -outbox seed
+    # gets another 3 for the relay to go idle, so up to about 6).
     timeout-minutes: 20
     # Its own database: chaos Reset truncates the same tables as the DB tests, so
     # sharing the `test` job's container would let the two jobs wipe each other.
@@ -132,7 +133,7 @@ jobs:
       - name: Build
         run: |
           mkdir -p bin ci-out
-          for name in receiver worker naive chaos; do
+          for name in receiver worker relay naive chaos; do
             go build -o "bin/$name" "./cmd/$name"
           done
       - name: Start RelayGuard receiver
@@ -151,6 +152,17 @@ jobs:
           ./bin/chaos -target relayguard -seeds 1 -poison 2 -dup 0.2 -reorder 10 -supervise bin/worker -crash-rate 0.1 -kill-interval 2s -lease 1s -out ci-out/relayguard-poison.md 2>&1 | tee ci-out/relayguard-poison.log
           code=${PIPESTATUS[0]}
           bash scripts/ci-chaos-gate.sh clean 1 "$code" ci-out/relayguard-poison.log
+      # Outbox run: relay sends to an in-process synthetic sink that loses acks and
+      # fails sometimes; the checker must find every message delivered exactly once.
+      # Needs the RelayGuard receiver, so it runs before the receiver is stopped.
+      # -v: with several seeds chaos prints violation kinds only when verbose, so a
+      # red run shows them (e.g. effect_duplicate) in the log; a clean run is unchanged.
+      - name: R3 outbox run (RelayGuard + relay, must be clean)
+        run: |
+          set +e
+          ./bin/chaos -target relayguard -seeds 1-2 -outbox -supervise bin/worker -supervise-relay bin/relay -dup 0.2 -reorder 10 -crash-rate 0.1 -kill-interval 2s -relay-crash-rate 0.05 -relay-kill-interval 5s -lease 1s -sink-lost-ack-rate 0.1 -sink-fail-rate 0.1 -v -out ci-out/relayguard-outbox.md 2>&1 | tee ci-out/relayguard-outbox.log
+          code=${PIPESTATUS[0]}
+          bash scripts/ci-chaos-gate.sh clean 2 "$code" ci-out/relayguard-outbox.log
       # Both receivers use port 8080, so the RelayGuard one must be gone first.
       - name: Stop RelayGuard receiver
         run: |
@@ -181,5 +193,6 @@ jobs:
           path: |
             ci-out/
             bin/supervised.log
+            bin/relay-supervised.log
           if-no-files-found: ignore
           retention-days: 14

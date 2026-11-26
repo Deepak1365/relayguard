@@ -310,9 +310,29 @@ main level with origin. This Status edit is committed with 7a (step 7's first co
   Supervisor.childEnv + TestChildEnvExtraOverridesInherited (checks Cmd.Environ) and TestLoadDotEnvKeepsExistingEmptyValue;
   mutations flipped append order -> supervise_test.go:35, dotenv `Getenv != ""` -> dotenv_test.go:26. /verify: test
   16 pkgs ok, build ok, chaos 1-3 `RESULT target=relayguard seeds=3 failing_seeds=0 violations=0 restarts=32
-  hard_kills=2`, db-test 164 TestDB* PASS 0 FAIL 0 SKIP; receiver stopped, dev DB reset. NEXT: commit 9d (user OK),
-  push (user OK), then 9e.
+  hard_kills=2`, db-test 164 TestDB* PASS 0 FAIL 0 SKIP; receiver stopped, dev DB reset. 9d COMMITTED 0a09383 and
+  PUSHED (main level with origin). CI run 45897381660 success (test 21:19:59Z->21:21:02Z, 164 top-level TestDB* PASS,
+  0 SKIP; chaos ->21:21:10Z): R1 `RESULT target=relayguard seeds=3 failing_seeds=0 violations=0 restarts=38
+  hard_kills=5`, R2 `RESULT target=relayguard seeds=1 failing_seeds=0 violations=0 restarts=27 hard_kills=2`, N1
+  `RESULT target=naive seeds=3 failing_seeds=3 violations=60 restarts=35 hard_kills=1`, all GATE PASS (log: scratchpad
+  of session a5933d99-..., run_45897381660.log, not evidence; other RESULT lines in it are the gate self-test's canned logs).
+  Commit-message tip: the block-env hook blocks any command whose text names the dotenv file; write the message with
+  Write and `git commit -F <file>`. `gh run list --commit` needs the FULL sha (short sha -> empty list).
+  Handoff (2026-11-26, session 12): this Status edit is uncommitted (goes with the 9e commit). No agents or project
+  processes running; dev DB reset; Postgres container up (Docker Desktop had to be started this session).
+  EXACT NEXT STEP: 9e per docs/phase9-plan.md "### 9e" (sonnet implementer): ci.yml builds relay, step R3 (outbox
+  run, gate `clean 2`, upload bin/relay-supervised.log), gate self-test canned SYNTHETIC log with outbox fields; review;
+  /verify; commit + push (user OK); then red proof branch ci-red/9e-key (random key per attempt -> R3 red with
+  effect_duplicate; push and later delete need the user's OK). Note from the 9d review: CI N1 runs without -outbox,
+  so the naive CheckNaiveEffects wiring is covered only by smokes and 9f's N9.
   Watch tip: `gh run list --commit <sha>` may be empty right after push; retry before `gh run watch`.
+  2026-11-26 (session 13): 9e IMPLEMENTED (sonnet): ci.yml builds relay, step R3 (plan command + -v) between R2 and
+  the receiver stop, uploads bin/relay-supervised.log; gate unchanged; 2 SYNTHETIC canned logs, self-test 23/23.
+  Local R3 (scratchpad, not evidence) `RESULT target=relayguard seeds=2 failing_seeds=0 violations=0 restarts=42
+  hard_kills=24 outbox_rows=161 raw_deliveries=202 effects=161 duplicates_absorbed=41 relay_restarts=40
+  relay_kills=10`, GATE PASS. Review r1 (Opus) APPROVED; should-fix -v + timeout comment done by the lead, 9e note
+  in docs/phase9-plan.md (red proof may also show effect_missing). /verify: test 16 pkgs ok, build ok; chaos skipped
+  (no .go change since 0a09383). Next: commit + push 9e, watch CI, then red proof ci-red/9e-key (user OK).
 - Model policy ADOPTED by the user 2026-11-14 (see Token discipline, Agent models). Conserve tokens wherever possible.
 - Incident (2026-11-13): the experiment-runner ran `taskkill /IM python.exe` to kill a stray interactive python it
   started (it said it was the only python.exe). Told the user. Brief runners: never kill by image name.
