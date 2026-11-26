@@ -75,7 +75,7 @@ Each phase is done only when its acceptance criteria are met AND the evidence is
   - [x] 9b: relay (lease, idempotency key, fault points) + synthetic sink (2 review rounds, fixes by sonnet + the lead)
   - [x] 9c: harness (-outbox, relay supervisor) + outbox/effect checker (1 review round, fixes by sonnet + the lead)
   - [x] 9d: gated naive sender (SINK_URL) + naive effect checks (2 review rounds, fixes by sonnet + the lead)
-  - [ ] 9e: CI step R3 + red proof ci-red/9e-key
+  - [x] 9e: CI step R3 + red proof ci-red/9e-key (1 review round, fixes by the lead; red proof: R3 effect_duplicate + effect_missing)
   - [ ] 9f: evidence O1-O4, N9, results doc, decision 0008, interview notes
 
 ## Phase 10 (stretch): scaling and load

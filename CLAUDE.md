@@ -332,7 +332,22 @@ main level with origin. This Status edit is committed with 7a (step 7's first co
   hard_kills=24 outbox_rows=161 raw_deliveries=202 effects=161 duplicates_absorbed=41 relay_restarts=40
   relay_kills=10`, GATE PASS. Review r1 (Opus) APPROVED; should-fix -v + timeout comment done by the lead, 9e note
   in docs/phase9-plan.md (red proof may also show effect_missing). /verify: test 16 pkgs ok, build ok; chaos skipped
-  (no .go change since 0a09383). Next: commit + push 9e, watch CI, then red proof ci-red/9e-key (user OK).
+  (no .go change since 0a09383). 9e COMMITTED 77e86a9 and PUSHED. CI run 45903007860 success (test
+  22:10:12Z->22:11:11Z, 164 top-level TestDB* PASS, 0 FAIL, 0 SKIP; chaos 22:10:13Z->22:12:00Z): R1 `RESULT
+  target=relayguard seeds=3 failing_seeds=0 violations=0 restarts=35 hard_kills=2`, R2 `RESULT target=relayguard
+  seeds=1 failing_seeds=0 violations=0 restarts=27 hard_kills=2`, R3 `RESULT target=relayguard seeds=2
+  failing_seeds=0 violations=0 restarts=36 hard_kills=15 outbox_rows=162 raw_deliveries=204 effects=162
+  duplicates_absorbed=42 relay_restarts=39 relay_kills=7`, N1 `RESULT target=naive seeds=3 failing_seeds=3
+  violations=60 restarts=35 hard_kills=1`, all GATE PASS (log: scratchpad of session 088d93f0-...,
+  run_45903007860.log, not evidence). Red proof ci-red/9e-key e821ec3 (relay header key = stored key + ":" +
+  UnixNano, cmd/relay/main.go:332) run 45903656357 failure, both jobs: R1/R2 GATE PASS, R3 `RESULT
+  target=relayguard seeds=2 failing_seeds=2 violations=192 restarts=39 hard_kills=21 outbox_rows=163
+  raw_deliveries=205 effects=205 duplicates_absorbed=0 relay_restarts=39 relay_kills=9` kinds seed 1
+  effect_duplicate=14 effect_missing=81, seed 2 effect_duplicate=15 effect_missing=82, `GATE FAIL (clean): chaos
+  exit code was 1, expected 0`; N1 not run (job stops at R3). Test job: FAIL cmd/relay only (TestDBRelayCrashAfterSend
+  ResendsSameKey, DeadButDelivered, Permanent4xxDead, SendsAndMarksSent, StaleSuccessStillMarksSent).
+  Log: run_45903656357.log same scratchpad. Branch DELETED local + origin (user OK 2026-11-26). ROADMAP 9e ticked.
+  This Status edit + ROADMAP tick are uncommitted (go with the 9f commit). Next: 9f per docs/phase9-plan.md "### 9f".
 - Model policy ADOPTED by the user 2026-11-14 (see Token discipline, Agent models). Conserve tokens wherever possible.
 - Incident (2026-11-13): the experiment-runner ran `taskkill /IM python.exe` to kill a stray interactive python it
   started (it said it was the only python.exe). Told the user. Brief runners: never kill by image name.
