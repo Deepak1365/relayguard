@@ -383,6 +383,32 @@ main level with origin. This Status edit is committed with 7a (step 7's first co
   cmp-identical; recorded in docs/phase9-plan.md 9b note. Review r4 (Opus): results, plan note, 0008, README APPROVED;
   interview notes 1 should-fix ("rescheduling" -> "rewriting", dead case) + nits -> applied by the lead, no further round.
   ROADMAP 9f ticked, Phase 9 DONE. /verify: test 16 pkgs ok, build ok; chaos skipped (no .go change since d3a1406).
+  9f COMMITTED dc30959 and PUSHED (main level with origin). CI run 46052200884 success (test 18:48:47Z->18:49:48Z,
+  164 top-level TestDB* PASS, 0 FAIL, 0 SKIP; chaos ->18:50:37Z): R1 `RESULT target=relayguard seeds=3 failing_seeds=0
+  violations=0 restarts=34 hard_kills=4`, R2 `RESULT target=relayguard seeds=1 failing_seeds=0 violations=0 restarts=30
+  hard_kills=2`, R3 `RESULT target=relayguard seeds=2 failing_seeds=0 violations=0 restarts=36 hard_kills=14
+  outbox_rows=161 raw_deliveries=200 effects=161 duplicates_absorbed=39 relay_restarts=34 relay_kills=6`, N1 `RESULT
+  target=naive seeds=3 failing_seeds=3 violations=62 restarts=38 hard_kills=2`, all GATE PASS (log: scratchpad of
+  session 9d97b8ca-..., run_46052200884.log, not evidence). PHASE 9 DONE. This Status edit is uncommitted (goes with
+  the next commit). Next: Phase 10 (stretch, scaling and load) needs a planner + user approval, or Final polish nits.
+  Handoff (2026-11-27, session 14): USER DECISION: do the Final polish NITS first, before Phase 10. Nothing started yet.
+  Collected list (lead, not yet confirmed with the user as the full scope): (1) internal/adminhttp/server.go:34 comment
+  says actor <= 100 (code/UI: 200); (2) internal/adminhttp/addr_test.go:50 stale case name "placeholder 200";
+  (3) cmd/chaos/main.go:440 `b.WriteString(line + "\n")` (gopls writestring lint); (4) internal/sim/sim_test.go:152
+  `PoisonID(5, 0) != PoisonID(5, 0)` (SA4000; assign to vars). Line numbers are from Phase 7: re-grep before editing.
+  Larger "Final polish" candidates (behaviour changes, need a plan/user OK, NOT nits): key/body mismatch flag under
+  effect_conflict (phase9-plan 9c note); R3 gate requiring outbox fields (9e note); undo compensation (Q3); CI SHA pin
+  bump (0007, Q6); ROADMAP "Final polish" items (README diagram, demo GIF, demo script, resume bullets).
+  EXACT NEXT STEP: show the user nits (1)-(4), confirm scope; lead edits directly (small); vet/gofmt, dev.ps1 test
+  (+ reset-data then db-test if a DB test file changes), /verify (chaos may be skipped for comment/test-only changes:
+  (3) touches cmd/chaos non-test code, so run the chaos smoke), commit with this Status edit (user OK), push (user OK).
+  Tree: only CLAUDE.md modified (this Status). No agents or project processes running; dev DB reset; Postgres up.
+  2026-11-27 (session 15): nits (1)-(4) DONE by the lead (user OK on scope): server.go comment now actor <= 200,
+  reason <= 1000 (reason was stale too); addr_test case "index 200"; chaos WriteString+WriteByte; sim_test assigns
+  id1/id2 (%q). /verify: vet/gofmt ok, test 16 pkgs ok, build ok, chaos 1-3 `RESULT target=relayguard seeds=3
+  failing_seeds=0 violations=0 restarts=38 hard_kills=4` (scratchpad, not evidence); db-test not needed (no DB test
+  changed); receiver stopped, reset-data done. Committed with this Status edit and pushed (user OK).
+  Next: Phase 10 (needs planner + user approval) or the larger Final polish items above (need a plan/user OK).
 - Model policy ADOPTED by the user 2026-11-14 (see Token discipline, Agent models). Conserve tokens wherever possible.
 - Incident (2026-11-13): the experiment-runner ran `taskkill /IM python.exe` to kill a stray interactive python it
   started (it said it was the only python.exe). Told the user. Brief runners: never kill by image name.

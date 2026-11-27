@@ -47,7 +47,7 @@ func TestSecurityHeadersOnEveryResponse(t *testing.T) {
 		name, method, path, host string
 		want                     int
 	}{
-		{"placeholder 200", "GET", "/", "127.0.0.1:8090", 200},
+		{"index 200", "GET", "/", "127.0.0.1:8090", 200},
 		{"bad host 403", "GET", "/", "evil.example:8090", 403},
 		{"unknown path 404", "GET", "/nope", "127.0.0.1:8090", 404},
 		{"get on post route 405", "GET", "/api/events/1/replay", "127.0.0.1:8090", 405},

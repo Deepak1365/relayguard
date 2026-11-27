@@ -795,7 +795,8 @@ func writeMarkdown(path, target string, meta []string, results []runResult, fail
 	fmt.Fprintf(&b, "- Commit: `%s`\n", gitCommit())
 	fmt.Fprintf(&b, "- Command: `chaos %s`\n", strings.Join(os.Args[1:], " "))
 	for _, line := range meta {
-		b.WriteString(line + "\n")
+		b.WriteString(line)
+		b.WriteByte('\n')
 	}
 	fmt.Fprintf(&b, "- Data: synthetic seeded histories on a local machine (not production traffic)\n\n")
 	fmt.Fprintf(&b, "**Seeds: %d, failing seeds: %d, violations: %d, process restarts: %d (of which hard kills: %d)**\n\n",

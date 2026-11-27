@@ -31,7 +31,8 @@ import (
 
 const (
 	// maxBodyBytes caps a POST body. A replay or undo body is two short
-	// strings (actor <= 100, reason <= a few hundred chars).
+	// strings (actor <= 200, reason <= 1000 characters; see admin's
+	// maxActorLen/maxReasonLen), well under this cap even in 4-byte UTF-8.
 	maxBodyBytes = 16 << 10
 	// callTimeout bounds one admin call, as the CLI does.
 	callTimeout = 30 * time.Second

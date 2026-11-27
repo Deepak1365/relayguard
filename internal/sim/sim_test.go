@@ -149,8 +149,8 @@ func TestPoisonDoesNotChangeTheRestOfThePlan(t *testing.T) {
 func TestPoisonEvent(t *testing.T) {
 	// Deterministic: the harness recomputes poison IDs after delivery to check
 	// that exactly those events were dead-lettered.
-	if PoisonID(5, 0) != PoisonID(5, 0) {
-		t.Fatal("PoisonID is not deterministic")
+	if id1, id2 := PoisonID(5, 0), PoisonID(5, 0); id1 != id2 {
+		t.Fatalf("PoisonID is not deterministic: %q vs %q", id1, id2)
 	}
 	a, b := PoisonEvent(5, 1), PoisonEvent(5, 1)
 	if a.ID != b.ID || !bytes.Equal(a.Payload, b.Payload) {
