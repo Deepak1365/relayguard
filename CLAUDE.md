@@ -347,7 +347,42 @@ main level with origin. This Status edit is committed with 7a (step 7's first co
   exit code was 1, expected 0`; N1 not run (job stops at R3). Test job: FAIL cmd/relay only (TestDBRelayCrashAfterSend
   ResendsSameKey, DeadButDelivered, Permanent4xxDead, SendsAndMarksSent, StaleSuccessStillMarksSent).
   Log: run_45903656357.log same scratchpad. Branch DELETED local + origin (user OK 2026-11-26). ROADMAP 9e ticked.
-  This Status edit + ROADMAP tick are uncommitted (go with the 9f commit). Next: 9f per docs/phase9-plan.md "### 9f".
+  Status + ROADMAP tick committed d3a1406 and pushed. Next: 9f per docs/phase9-plan.md "### 9f".
+  Handoff (2026-11-26, session 13): 9f IN PROGRESS, all UNCOMMITTED (on purpose, checkpoint B pending). Evidence run
+  (experiment-runner sonnet) from clean d3a1406 (worker/relay/naive/chaos vcs.modified=false; receiver via go run):
+  O1 `RESULT target=relayguard seeds=20 failing_seeds=0 violations=0 restarts=343 hard_kills=121 outbox_rows=1526
+  raw_deliveries=1792 effects=1526 duplicates_absorbed=266 relay_restarts=248 relay_kills=47`; O2 poison 1-5 0 viol
+  dead=2 each; O3 undo-all newest 1-5 0 viol undone=382 undo_refusals=0; O4 lost-ack only 1-5 0 viol, 0 restarts/kills,
+  absorbed 43 = lost acks 43; N9 `RESULT target=naive seeds=20 failing_seeds=20 violations=780 ... raw_deliveries=1716
+  effects=1716 duplicates_absorbed=0` (effect_duplicate 255, effect_missing 104). R1/R2 regression clean (scratchpad).
+  Files: results/phase9-{outbox-crash,outbox-poison,outbox-undo,outbox-lostack,naive-outbox}.md (byte-identical to
+  scratchpad copies), docs/phase9-results.md, docs/decisions/0008-transactional-outbox.md (implementer sonnet),
+  README.md (Phase 9 section, Layout, status 1-9), CLAUDE.md (this). Raw outputs: scratchpad of session 088d93f0-...,
+  9f/ (O1..O4.txt, N9.txt, vcs.txt, ...) and run_45903007860.log / run_45903656357.log.
+  Results doc review r1 (Opus) CHANGES REQUIRED (blocking: unsaved go version -m block; should-fix: timeout claim,
+  O2 poison weak by construction, O4 lost-ack match, raw_deliveries excludes 503 attempts, commands as recorded;
+  nits) -> ALL FIXED by the lead (vcs.txt pasted; CI section now cites the CI logs, not CLAUDE.md).
+  Review (Opus) of results r2 + 0008 r1 + README r1 FINISHED: all CHANGES REQUIRED (results: 1 blocking = slowest
+  seed is 34.312 s O1 seed 20, not 33.272; 1 should-fix CI job times; nits. 0008: 3 should-fix (option 7 UUID fair,
+  TTL bound, "unit-level" -> DB tests); nits. README: 1 should-fix (extra-checks caveat in headline)). Findings with
+  exact replacement wording saved in scratchpad of session 088d93f0-...: review_9f_r2.md. NOT yet applied (handoff).
+  No agents running. interview-coach FINISHED: Phase 9 section appended to
+  docs/interview-notes.md (uncommitted, NOT reviewed). Its uncited claims for the reviewer: dead-letter lowers
+  attempts 9->8 so a stale token matches again, and the status='pending' mutation (both only in CLAUDE.md Status:
+  cite code/tests or cut); "several relays are Phase 10" (plan question list only); cross-refs by section name to the
+  results doc/0008 (re-check after their fixes); it left out "relay DB tests failed in the red proof" (not in the
+  results doc; could add to phase9-results 9e section from run_45903656357.log). EXACT NEXT STEP: apply review_9f_r2.md
+  findings (lead, small wording; full path C:\Users\adabs\AppData\Local\Temp\claude\bae3b7b563753f5f\088d93f0-b3c7-49d0-b947-ca9fbbe63860\scratchpad\review_9f_r2.md), re-review (r3 results, r2 0008/README), then review the interview
+  notes (reviewer), tick ROADMAP 9f + Phase 9 DONE status line, /verify (no .go change since d3a1406: chaos may be
+  skipped), checkpoint B: commit 9f (user OK), push (user OK), watch CI. Dev DB reset, no project processes running.
+  2026-11-27 (session 14): review_9f_r2.md fixes applied (lead). Review r3 (Opus): README r2 + 0008 r2 APPROVED (nits
+  applied); results r3 CHANGES REQUIRED (effect_* caveat; red-proof test job line) and interview notes r1 CHANGES
+  REQUIRED (1 blocking Q10 "same checker code", 8 should-fix, nits) -> ALL applied by the lead (summary: scratchpad of
+  session 9d97b8ca-..., review_9f_r3.md). Mutation re-run by the lead (drop `AND status = 'pending'`, main.go:423):
+  exactly 2/13 TestDBRelay* fail, :597 (dead row overwritten) and :633 (outbox_check CHECK violation); restored,
+  cmp-identical; recorded in docs/phase9-plan.md 9b note. Review r4 (Opus): results, plan note, 0008, README APPROVED;
+  interview notes 1 should-fix ("rescheduling" -> "rewriting", dead case) + nits -> applied by the lead, no further round.
+  ROADMAP 9f ticked, Phase 9 DONE. /verify: test 16 pkgs ok, build ok; chaos skipped (no .go change since d3a1406).
 - Model policy ADOPTED by the user 2026-11-14 (see Token discipline, Agent models). Conserve tokens wherever possible.
 - Incident (2026-11-13): the experiment-runner ran `taskkill /IM python.exe` to kill a stray interactive python it
   started (it said it was the only python.exe). Told the user. Brief runners: never kill by image name.

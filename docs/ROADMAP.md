@@ -70,13 +70,16 @@ Each phase is done only when its acceptance criteria are met AND the evidence is
 - Emails / external calls recorded in an outbox table in the same transaction, sent by a relay with idempotency keys.
 - Acceptance: harness counts side effects at the outbox consumer; 0 duplicates under crashes vs naive.
   ("0 duplicates" = 0 duplicate effects at a consumer honouring idempotency keys; raw duplicate deliveries are measured.)
-- Status: IN PROGRESS. Approved plan: docs/phase9-plan.md (2026-11-20; Q1 yes = gated keyless naive sender, Q2-Q10 defaults).
+- Status: DONE. Approved plan: docs/phase9-plan.md (2026-11-20; Q1 yes = gated keyless naive sender, Q2-Q10 defaults).
+  Evidence: docs/phase9-results.md (O1 relayguard seeds 1-20 0 violations, 266 resends absorbed; N9 naive 780 violations,
+  effect_duplicate 255; synthetic sink); decision: docs/decisions/0008-transactional-outbox.md.
   - [x] 9a: outbox schema (00007) + enqueue in the apply savepoint (1 review round, fixes by the lead)
   - [x] 9b: relay (lease, idempotency key, fault points) + synthetic sink (2 review rounds, fixes by sonnet + the lead)
   - [x] 9c: harness (-outbox, relay supervisor) + outbox/effect checker (1 review round, fixes by sonnet + the lead)
   - [x] 9d: gated naive sender (SINK_URL) + naive effect checks (2 review rounds, fixes by sonnet + the lead)
   - [x] 9e: CI step R3 + red proof ci-red/9e-key (1 review round, fixes by the lead; red proof: R3 effect_duplicate + effect_missing)
-  - [ ] 9f: evidence O1-O4, N9, results doc, decision 0008, interview notes
+  - [x] 9f: evidence O1-O4, N9, results doc, decision 0008, interview notes (results 4 review rounds, 0008 and
+        README 2, interview notes 2; fixes by the lead; recordFailure status-guard mutation re-run and recorded in the 9b note)
 
 ## Phase 10 (stretch): scaling and load
 - Multiple workers (SKIP LOCKED), per-entity ordering under concurrency, throughput and p50/p99 latency with k6 or a Go load generator on stated hardware.

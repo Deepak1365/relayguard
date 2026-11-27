@@ -149,6 +149,15 @@ test; 3xx is permanent (beyond Q7: a followed redirect turns the POST into a bod
 now carry event_id and kind, set once in outbox.Writer.Enqueue (callers may not set them), so 9e's random-key red proof still
 attributes effects and 9d's keyless sender can be attributed. (5) Defaults RELAY_LEASE 10s / RELAY_SEND_TIMEOUT 5s; the lease
 must exceed the send timeout, so 9c must pass e.g. RELAY_SEND_TIMEOUT=500ms with -lease 1s. 4 tests beyond the plan.
+Mutation re-run by the lead (2026-11-27, on d3a1406 + uncommitted 9f docs, file restored and `cmp`-identical afterwards):
+drop `AND status = 'pending'` from recordFailure (cmd/relay/main.go:423), `go test -count=1 -run TestDBRelay ./cmd/relay/`
+with the DB tests enabled -> exactly these 2 of 13 top-level TestDBRelay* fail: TestDBRelayStaleFailureAfterDeadIgnored at
+relay_db_test.go:597 (the dead row's last_error is overwritten with the stale 503: `consumer answered 503: test answer`)
+and TestDBRelayStaleFailureAfterSentIgnored at relay_db_test.go:633 (the update is rejected: `violates check constraint
+"outbox_check" (SQLSTATE 23514)`, i.e. `(status = 'sent') = (sent_at IS NOT NULL)`, migrations/00007_outbox.sql:31).
+So for a sent row the CHECK constraint is a second, louder defence (an error, not a silent overwrite; observed for the retry outcome, and a permanent failure (status 'dead',
+sent_at kept) fails the same CHECK by construction); for a dead row the
+status guard is the only one.
 
 ### 9c: harness + checker (sonnet with the rule table verbatim; Opus if the lead changes any rule, or for the
 expected-set and undo-snapshot logic)

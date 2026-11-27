@@ -710,3 +710,224 @@ first thing to test."
 - Add Dependabot or a scheduled bump for the SHA pins (0007:58).
 - Consider `-race` and the undo-all property run if job time allows (0007:58-59).
 - Keep the CI-versus-local caveat in any future table; do not mix the numbers.
+
+---
+
+## Phase 9: transactional outbox, relay and idempotent sink
+
+Sources: `docs/phase9-results.md` ("results" below; five local runs on a clean tree, commit `d3a1406`,
+2026-11-26, plus CI runs), `results/phase9-*.md` (the five `-out` files), `docs/phase9-plan.md` ("plan",
+including the 9a-9e implementation notes), `docs/decisions/0008-transactional-outbox.md` ("0008").
+Commits: 9a `b341991`, 9b `5d7971b`, 9c `2ca19e1`, 9d `0a09383`, 9e `77e86a9`. Every run number below is
+copied from `docs/phase9-results.md`. Statements marked "author's reasoning" are mine and were not tested.
+
+### 30-second version
+
+"Through Phase 8 the worker applied each webhook's effect to Postgres once in every chaos run so far (0
+violations), but it sent nothing to the outside world. A real system also sends a welcome email or a receipt, and that call cannot be part of
+the database transaction. Phase 9 writes an `outbox` row in the same transaction as the effect, so the
+message exists if and only if the effect committed. A separate relay process sends the rows over HTTP with
+an `Idempotency-Key` built from the event id and the message kind, retries with backoff, and marks them sent.
+
+I do not claim exactly-once delivery. Delivery is at least once. What I measure is duplicate EFFECTS at a
+consumer that honours the key, and raw deliveries are counted separately. In a 20-seed crash run the sink
+recorded 1792 deliveries for 1526 effects and 0 violations; the naive receiver, which sends inline with no
+key and never retries, got 780 violations and 255 duplicate effects on the same seeds. Caveats: the sink
+is a synthetic one that honours keys, the naive sender has no retries so the gap does not isolate the
+key, and the RelayGuard runs carry extra `changelog_*`/`outbox_*` checks and stricter `effect_*` rules that naive does not."
+
+### What was built (short walkthrough)
+
+- 9a: `outbox` table (migration 00007) and `outbox.Writer`; `app.Apply` enqueues inside the caller's
+  savepoint after the last state write, so a stale, skipped, failed or fence-lost apply leaves no row
+  (plan "Enqueue"; 0008 Decision). Key `rg:stripe:<event_id>:<kind>`; `UNIQUE (inbox_id, kind)` named
+  `outbox_once`.
+- 9b: `cmd/relay`, claim in its own committed statement (attempts+1, lease through `next_attempt_at`,
+  `FOR NO KEY UPDATE SKIP LOCKED`), then an HTTP POST with no transaction or lock open. Retryable: no
+  response, timeout, 5xx, 409, 429, 408. Other non-2xx, including 3xx, is permanent. Dead after 8 attempts.
+  `internal/sink` is the SYNTHETIC consumer.
+- 9c: harness flags (`-outbox`, `-supervise-relay`, sink fault rates, relay fault rates) and
+  `internal/sim/outbox_check.go`, one violation kind per rule.
+- 9d: a gated keyless send in `cmd/naive`, active only when `SINK_URL` is set (a written, approved exception to
+  the "never change naive" rule; plan "Naive (Q1 = yes ...)").
+- 9e: CI step R3 (outbox run, gated clean) and a red proof.
+
+### Evidence (from `docs/phase9-results.md`; each run once, synthetic sink)
+
+| Run | Seeds | violations | restarts / hard_kills | outbox_rows | raw_deliveries | effects | duplicates_absorbed |
+|---|---|---|---|---|---|---|---|
+| O1 crash+outbox (relayguard) | 1-20 | 0 | 343 / 121 | 1526 | 1792 | 1526 | 266 |
+| O2 poison+outbox | 1-5 | 0 | 166 / 35 | 388 | 468 | 388 | 80 |
+| O3 undo-all newest+outbox | 1-5 | 0 | 79 / 30 | 382 | 459 | 382 | 77 |
+| O4 lost-ack only, no crashes | 1-5 | 0 | 0 / 0 | 395 | 438 | 395 | 43 |
+| N9 naive+outbox flags | 1-20 | 780 (failing_seeds=20) | 276 / 15 | 0 | 1716 | 1716 | 0 |
+
+(results "Summary"). O1 relay restarts / kills: 248 / 47. N9 kinds, my sums in results "N9":
+`effect_duplicate` 255, `effect_missing` 104, `ledger_mismatch` 64, `wrong_balance` 156,
+`wrong_grant_count` 172, `wrong_subscription_status` 28, `missing_subscription` 1.
+
+Caveats that travel with these numbers (results "What these runs are, and are not" and "Comparison O1 vs N9"):
+
+- The sink is synthetic and honours `Idempotency-Key`. "0 duplicates" means 0 duplicate effects
+  (`effect_duplicate`); raw deliveries are measured and not judged.
+- RelayGuard runs carry extra `changelog_*` and `outbox_*` checks and stricter `effect_*` rules
+  (`effect_conflict`, `effect_missing` for subscription notices), so violation totals are not like-for-like
+  with naive.
+- Naive sends without a key and never retries, so the gap combines inbox dedupe, the outbox with retries
+  and the key. It does not isolate the key.
+- N9 kept O1's sink fault rates, a deliberate choice; with no retry, the fail rate hits naive as lost effects.
+- Each run is one sample of a wall-clock-timed fault schedule.
+
+CI signal for 9e (results "CI regression signal for 9e", not evidence, different hardware): main `77e86a9`,
+R3 `seeds=2 failing_seeds=0 violations=0 ... duplicates_absorbed=42`; red proof branch `ci-red/9e-key`
+(commit `e821ec3`), R3 `failing_seeds=2 violations=192 ... duplicates_absorbed=0`.
+
+### Likely interview questions
+
+1. **Why not send the email inside the transaction? Why not right after commit?**
+   Inside: the connection and the row lock are held during network I/O, and a crash after the send still
+   rolls the transaction back, so you get the duplicate anyway (plan "Relay", "Rejected"; 0008 option 1).
+   After commit: author's reasoning, not tested: a crash between COMMIT and the send loses the message with
+   nothing recorded that it is owed. Recording the intent durably in the same transaction is the outbox.
+
+2. **Is this exactly-once?**
+   No, and the docs say so. Delivery is at least once (crash after send, lost ack, lease expiry). With a
+   stable key and a consumer that dedupes on it, the EFFECTS happen once. In O1 the sink saw 1792 raw
+   deliveries for 1526 effects, 266 absorbed (results "O1"). The claim is "0 duplicate effects at a
+   consumer that honours the key", never "0 duplicate deliveries".
+
+3. **What if the provider has no idempotency keys?**
+   Then the key does not help and duplicates reach the user. I did not measure that with a real provider.
+   The closest thing I ran is naive: a keyless send, which gave `effect_duplicate` 255 over 20 seeds
+   (results "N9"), but naive also never retries, so that is not a "relay without key" arm. No run here is
+   that arm. Author's reasoning on mitigations, not built: look up by a business reference before sending,
+   or accept at-least-once and make the message harmless to repeat.
+
+4. **Why is the key event_id plus kind, not `outbox.id` or a random UUID?**
+   `outbox.id` restarts after `RESTART IDENTITY`, and a real provider would then answer a new message with
+   an old key's response (plan "Schema"; 0008 option 7). A UUID stored at enqueue would also be stable
+   across retries and would work (author's reasoning, not tested); I preferred the business key because it
+   is deterministic, readable in logs, and the same whenever the same (event, kind) is enqueued again. What
+   fails is a key generated per attempt: the consumer cannot recognise a resend, which is exactly what the
+   CI red proof did. There is no generation in the key because at most one apply per inbox row is ever committed
+   (replay takes only dead/stale rows, undone is terminal); if replay of done events were ever allowed, the
+   key must be revisited (0008 Decision).
+
+5. **Key TTL versus your retry window?**
+   Real providers expire keys. My sink never does, so a resend after a long outage is not tested
+   (results "Comparison", last caveat). Author's reasoning: while the relay runs, eight attempts with
+   1s-60s backoff (cmd/relay/main.go:443-452) keep the retry window to minutes, but a relay outage
+   stretches it without limit, and I never compared any bound to a real provider's TTL (0008 Consequences).
+
+6. **Why is mark-sent not fenced by the claim token but failure updates are?**
+   A 2xx is a fact that the message was delivered. If a stale relay saw it, recording it is correct, and a
+   second send under the same key is harmless (`TestDBRelayStaleSuccessStillMarksSent`). A failure update
+   from a stale relay would reschedule or kill a row somebody else owns, so it is fenced on
+   `attempts=<token> AND status='pending'` (`TestDBRelayStaleFailureFenced`). Both updates keep a
+   `status='pending'` guard (0008 Decision).
+
+7. **Walk me through a relay crash right after the send.**
+   The relay claimed the row (attempts becomes 1, lease set), POSTed with the key, the sink recorded the
+   effect, the relay died before mark-sent. When the lease expires another claim sends the same key and the
+   same stored payload bytes; the sink answers 200 as a replay and nothing new is recorded; the row is
+   marked sent with attempts 2. `TestDBRelayCrashAfterSendResendsSameKey` pins this (sink raw 2, effects 1,
+   attempts 2, plan 9b). O4 is the crash-free version: lost acks only, `duplicates_absorbed=43`, and the
+   per-seed lost-ack counts 9, 11, 9, 9, 5 sum to 43 (results "O4").
+
+8. **A customer was emailed, then an admin undid the event. What happens?**
+   Nothing is unsent. Undo reverts `change_log` images and leaves the outbox and the consumer alone
+   (plan Q3, compensation out of scope; `TestDBUndoLeavesOutboxUntouched`). So the customer can hold a
+   message about a state that no longer exists. O3 ran `undone=382` with `undo_refusals=0` and 0
+   violations, and the checker snapshots outbox rows and sink effects before the undo phase and compares
+   after (results "O3"; the kind `undo_outbox_changed` fired 0 times). Compensation is a later item.
+
+9. **Is the naive comparison fair?**
+   Not fully, and I say so wherever I show it: the sink is synthetic and honours keys, naive is keyless and
+   never retries (a sink 503 becomes `effect_missing`, a lost ack causes no resend), and only RelayGuard
+   carries the `changelog_*`/`outbox_*` checks and the stricter `effect_*` rules. Naive's `effect_missing` also overlaps its state
+   violations, so compare kinds, not totals (results "Comparison O1 vs N9"). What it does show is that the
+   checker detects duplicates and lost effects when they exist.
+
+10. **How do you know the checker catches a duplicate?**
+    Three ways, all partial. `TestDBCheckOutboxSinkSide` gives the RelayGuard checker a resend under a
+    fresh key and expects `effect_duplicate`. The CI red proof, where I mutated the relay to send
+    `stored key + ":" + UnixNano`, turned R3 red with `violations=192`, effect_duplicate 14 and 15 and
+    effect_missing 81 and 82 on the two seeds (results "CI regression signal"); it is a CI sample, not
+    evidence. N9 produced `effect_duplicate` 255, but through the naive checker (`CheckNaiveEffects`), a
+    separate function with the same grouping rule, so it shows that checker works, not RelayGuard's.
+
+11. **Several relays? Ordering? Polling vs LISTEN/NOTIFY vs CDC?**
+    `SKIP LOCKED` in the claim is what would let several relays run; I only ran one supervised relay and
+    did not test several (docs/phase9-plan.md "Likely interview questions" puts it in Phase 10;
+    docs/ROADMAP.md Phase 10 lists multiple workers only). Ordering across messages is not provided. Polling
+    was chosen; NOTIFY is not durable so polling would remain the backstop, and CDC adds a connector to
+    run (0008 options 4-5; the reasons are the author's).
+
+### Lessons and bugs worth telling
+
+- **Stale token matched again (9b review).** `deadLetterCrashed` records `attempts = 8` on a row claimed
+  at attempt 9 (cmd/relay/main.go:272-279), so a relay stalled on its claim-8 token matches the dead row
+  again; and because mark-sent is unfenced, a newer claim's token still matches a row that a stale relay
+  already marked sent. The `status='pending'` guard in the failure update (cmd/relay/main.go:423) was
+  untested. Two tests were added (`TestDBRelayStaleFailureAfterDeadIgnored`,
+  `TestDBRelayStaleFailureAfterSentIgnored`, cmd/relay/relay_db_test.go:568-638). Dropping that guard fails
+  both (plan 9b note): after dead, the dead row's `last_error` is silently overwritten (:597), so the guard
+  is the only protection there; after sent, the update is rejected by the `outbox_check` constraint
+  `(status = 'sent') = (sent_at IS NOT NULL)` (:633), a second, louder defence. Lesson: a fence token is
+  not the only defence, and each guard needs a test that fails without it.
+- **No transaction or lock during HTTP.** The claim commits before the send; `TestDBRelayHoldsNoLockDuringSend`
+  pins it.
+- **`url.Error` leaked `SINK_URL`.** Go's error text includes the URL, so a path or query could land in
+  `last_error` and logs. The error is stripped, with a test (plan 9b note). A secret in a URL is a leak path
+  even when nothing logs it on purpose.
+- **9c smoke 1 produced one `outbox_dead`.** With the relay sharing the worker's fault rates, one violation
+  appeared; the implementer reported it as `outbox_dead` on a receipt after 8 attempts ending in a 503, from
+  a DB look that was not saved (plan 9c note). I could have weakened the checker. I kept `outbox_dead` a
+  violation and lightened the relay's faults instead (`-relay-crash-rate 0.05`, `-relay-kill-interval 5s`).
+  The consequence I state openly: a clean O1 is consistent with dead being rare under this load, not proof
+  that it cannot happen (results "Limitations").
+- **Why `-v` in CI R3.** With more than one seed, chaos prints violation kinds only in verbose mode, so
+  without `-v` a red R3 would not show `effect_duplicate` (plan 9e note).
+- **O4: the number of absorbed resends equals the number of lost acks** in the crash-free run (43 = 43).
+  In O1 lost acks sum to 200, and the other 66 absorbed resends are attributed, by elimination and not
+  measured, to relay crashes, kills or lease expiry (results "Comparison").
+- **O2's poison check is weak by construction.** `test.poison` maps to no message kind, so a poison event
+  could not produce a message even if applied. O2 shows the dead-letter path emits nothing; it does not
+  test that dead-lettering stops a message that would otherwise be sent (results "O2").
+
+### Tradeoffs and limitations to admit openly
+
+- One run per configuration; fault timing is wall-clock, so counts vary (results "Limitations").
+- Synthetic in-process sink: no real network, TLS, provider behaviour or key TTL.
+- O1 used lighter relay faults than the worker (0.05 / 5s versus 0.1 / 2s).
+- A key/body mismatch at the sink is attributed by the body's event_id/kind and not flagged separately
+  (user decision, plan 9c note; candidate under `effect_conflict`).
+- The subscription-notice expectation comes from the system's own inbox status (circular), cross-checked
+  against the model only for each subscription's last event; weaker than the welcome/receipt checks.
+- A row can be dead although the sink holds the effect (lost ack on the final attempt); the checker
+  reports `outbox_dead`, not "not delivered" (0008 Consequences).
+- Undo cannot unsend; sent rows are never deleted (plan Q10); one more process and a second lease to tune
+  against the send timeout (0008).
+- N9 does not separate `-dup` redeliveries from crashes as the source of duplicates (results "Limitations").
+- CI R3's gate does not require outbox fields in the RESULT line, so dropping `-outbox` would go unnoticed
+  (plan 9e note, open nit).
+
+### "Tell me about a bug you found"
+
+"In the Phase 9 relay review, the failure path looked protected by the claim token, which carries the
+attempt number. The reviewer found two ways an old token matches again: dead-lettering a crashed row writes
+the attempt count back down from 9 to 8, and an unfenced mark-sent leaves the newer claim's token matching a
+row that is already sent. What stopped a stale relay from rewriting such a row was a `status='pending'`
+condition that no test touched. It was a test gap, not a failure seen in a run. I added two tests, one for a
+stale failure after dead and one after sent, and dropping that condition fails both: the dead row gets
+silently overwritten, and the sent row is saved only by a CHECK constraint that turns the update into an
+error. The lesson I took away is that I tested the fence and not the second guard behind it."
+
+### What I'd do next
+
+- Compensation for undo (a follow-up message), which the plan defers (plan Q3).
+- Flag a key/body mismatch at the sink under `effect_conflict` (plan 9c note).
+- Make R3's gate require the outbox fields (plan 9e note).
+- A "relay without key" arm, so the key's effect is isolated, and a sink with key expiry to test the TTL
+  question (author's reasoning; neither exists today).
+- Several relays against `SKIP LOCKED` (plan question list: Phase 10; not yet in docs/ROADMAP.md).
