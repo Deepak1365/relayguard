@@ -397,3 +397,179 @@ func TestOutboxCheckLine(t *testing.T) {
 		t.Errorf("relayMetaLine = %q", got)
 	}
 }
+
+// -workers and -relays: 1..8, and more than one needs a supervisor to copy.
+func TestValidateScale(t *testing.T) {
+	cases := []struct {
+		name                        string
+		workers, relays             int
+		target, supervise, relayBin string
+		wantErr                     string
+	}{
+		{"defaults", 1, 1, "relayguard", "", "", ""},
+		{"max", 8, 8, "relayguard", "bin/worker.exe", "bin/relay.exe", ""},
+		{"workers 0", 0, 1, "relayguard", "bin/worker.exe", "", "-workers must be between 1 and 8"},
+		{"workers 9", 9, 1, "relayguard", "bin/worker.exe", "", "-workers must be between 1 and 8"},
+		{"relays 0", 1, 0, "relayguard", "", "", "-relays must be between 1 and 8"},
+		{"relays 9", 1, 9, "relayguard", "", "bin/relay.exe", "-relays must be between 1 and 8"},
+		{"workers without supervise", 2, 1, "relayguard", "", "", "-workers > 1 needs -supervise"},
+		{"workers with naive", 2, 1, "naive", "bin/naive.exe", "", "does not apply to -target naive"},
+		{"relays without supervise-relay", 1, 2, "relayguard", "bin/worker.exe", "", "-relays > 1 needs -supervise-relay"},
+		{"one naive worker", 1, 1, "naive", "bin/naive.exe", "", ""},
+	}
+	for _, c := range cases {
+		err := validateScale(c.workers, c.relays, c.target, c.supervise, c.relayBin)
+		switch {
+		case c.wantErr == "" && err != nil:
+			t.Errorf("%s: %v, want accepted", c.name, err)
+		case c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr)):
+			t.Errorf("%s: %v, want an error containing %q", c.name, err, c.wantErr)
+		}
+	}
+}
+
+// workers=/relays= appear only when > 1 and only at the very end, so earlier
+// RESULT lines and the CI gate (which parses by name) stay valid.
+func TestResultLineScale(t *testing.T) {
+	base := "RESULT target=relayguard seeds=3 failing_seeds=0 violations=0 restarts=35 hard_kills=4"
+	m := sim.OutboxMeasures{Rows: 70, RawDeliveries: 90, Effects: 70, Absorbed: 20}
+	cases := []struct {
+		workers, relays int
+		suffix, want    string
+	}{
+		{1, 1, "", base},
+		{2, 1, "", base + " workers=2"},
+		{1, 3, "", base + " relays=3"},
+		{4, 8, "", base + " workers=4 relays=8"},
+		{1, 1, outboxResultFields(m, 12, 2), base + " outbox_rows=70 raw_deliveries=90 effects=70 duplicates_absorbed=20 relay_restarts=12 relay_kills=2"},
+		{2, 2, undoResultFields(10, 1, 0) + outboxResultFields(m, 12, 2), base +
+			" undone=10 undo_refusals=1 undo_skipped=0 outbox_rows=70 raw_deliveries=90 effects=70 duplicates_absorbed=20 relay_restarts=12 relay_kills=2 workers=2 relays=2"},
+	}
+	for _, c := range cases {
+		got := resultLine("relayguard", 3, 0, 0, 35, 4, c.suffix+scaleFields(c.workers, c.relays))
+		if got != c.want {
+			t.Errorf("workers=%d relays=%d: %q, want %q", c.workers, c.relays, got, c.want)
+		}
+	}
+}
+
+// Index 0 keeps the paths CI uploads.
+func TestSupervisorLogPath(t *testing.T) {
+	cases := []struct {
+		base string
+		i    int
+		want string
+	}{
+		{"supervised", 0, filepath.Join("bin", "supervised.log")},
+		{"supervised", 2, filepath.Join("bin", "supervised-2.log")},
+		{"relay-supervised", 0, filepath.Join("bin", "relay-supervised.log")},
+		{"relay-supervised", 7, filepath.Join("bin", "relay-supervised-7.log")},
+	}
+	for _, c := range cases {
+		if got := supervisorLogPath(c.base, c.i); got != c.want {
+			t.Errorf("supervisorLogPath(%q, %d) = %q, want %q", c.base, c.i, got, c.want)
+		}
+	}
+}
+
+// The results file must say the kill rate is per process.
+func TestScaleMetaLine(t *testing.T) {
+	got := scaleMetaLine(3, 2, true)
+	for _, want := range []string{"worker copies: 3", "relay copies: 2", "EACH process", "sums"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("scaleMetaLine %q lacks %q", got, want)
+		}
+	}
+	if got := scaleMetaLine(2, 1, false); !strings.Contains(got, "relay copies: n/a") {
+		t.Errorf("unsupervised relay not stated: %q", got)
+	}
+}
+
+// A supervisor that hit its start limit fails the run (chaos exits 2 on this).
+func TestSupervisorsErr(t *testing.T) {
+	if err := supervisorsErr(nil, nil); err != nil {
+		t.Errorf("no supervisors: %v", err)
+	}
+	if err := supervisorsErr([]*sim.Supervisor{{}}, []*sim.Supervisor{{}}); err != nil {
+		t.Errorf("healthy supervisors: %v", err)
+	}
+	s := &sim.Supervisor{Path: filepath.Join(t.TempDir(), "none"), LogPath: filepath.Join(t.TempDir(), "s.log"), MaxStarts: 1}
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for s.Err() == nil && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	s.Stop()
+	if err := supervisorsErr([]*sim.Supervisor{{}}, []*sim.Supervisor{s}); err == nil {
+		t.Error("a relay supervisor at its limit was not reported")
+	}
+}
+
+// Every copy chaos builds must carry its own SeedOffset, the start limit and
+// its own log file; otherwise two copies would crash in lockstep or share a
+// log. Checked on the real construction path used by main.
+func TestBuildSupervisorsPerCopySettings(t *testing.T) {
+	const seed = 3
+	ws, rs := buildSupervisors(supervisorSpec{
+		workerPath: "w.exe", relayPath: "r.exe", workers: 8, relays: 8, seed: seed,
+		crashRate: 0.2, relayCrashRate: 0.05,
+		killInterval: 2 * time.Second, relayKillInterval: 5 * time.Second,
+		workerEnv: []string{"W=1"}, relayEnv: []string{"R=1"},
+	})
+	if len(ws) != 8 || len(rs) != 8 {
+		t.Fatalf("built %d workers, %d relays; want 8, 8", len(ws), len(rs))
+	}
+	for i, s := range ws {
+		if s.SeedOffset != sim.WorkerSeedOffset(i) {
+			t.Errorf("worker %d SeedOffset %d, want %d", i, s.SeedOffset, sim.WorkerSeedOffset(i))
+		}
+		if s.MaxStarts != sim.MaxStartsPerSupervisor {
+			t.Errorf("worker %d MaxStarts %d, want %d", i, s.MaxStarts, sim.MaxStartsPerSupervisor)
+		}
+		if want := supervisorLogPath("supervised", i); s.LogPath != want {
+			t.Errorf("worker %d LogPath %q, want %q", i, s.LogPath, want)
+		}
+	}
+	for j, s := range rs {
+		if s.SeedOffset != sim.RelaySeedOffsetFor(j) {
+			t.Errorf("relay %d SeedOffset %d, want %d", j, s.SeedOffset, sim.RelaySeedOffsetFor(j))
+		}
+		if s.MaxStarts != sim.MaxStartsPerSupervisor {
+			t.Errorf("relay %d MaxStarts %d, want %d", j, s.MaxStarts, sim.MaxStartsPerSupervisor)
+		}
+		if want := supervisorLogPath("relay-supervised", j); s.LogPath != want {
+			t.Errorf("relay %d LogPath %q, want %q", j, s.LogPath, want)
+		}
+	}
+	if ws[0].LogPath != filepath.Join("bin", "supervised.log") || rs[0].LogPath != filepath.Join("bin", "relay-supervised.log") {
+		t.Errorf("index 0 log paths %q, %q; CI uploads bin/supervised.log and bin/relay-supervised.log", ws[0].LogPath, rs[0].LogPath)
+	}
+	if got := ws[0].FaultSeedForStart(1); got != seed*100000+1 {
+		t.Errorf("worker 0 first FAULT_SEED %d, want %d", got, seed*100000+1)
+	}
+	if got := rs[0].FaultSeedForStart(1); got != seed*100000+50001 {
+		t.Errorf("relay 0 first FAULT_SEED %d, want %d", got, seed*100000+50001)
+	}
+	// Worker and relay copies take their own kind's settings (distinct values
+	// above, so a swap between the two kinds is caught).
+	for i, s := range ws {
+		if s.Path != "w.exe" || s.Seed != seed || s.CrashRate != 0.2 || s.KillInterval != 2*time.Second ||
+			strings.Join(s.ExtraEnv, ",") != "W=1" {
+			t.Errorf("worker %d settings Path=%q Seed=%d CrashRate=%v KillInterval=%v ExtraEnv=%v",
+				i, s.Path, s.Seed, s.CrashRate, s.KillInterval, s.ExtraEnv)
+		}
+	}
+	for j, s := range rs {
+		if s.Path != "r.exe" || s.Seed != seed || s.CrashRate != 0.05 || s.KillInterval != 5*time.Second ||
+			strings.Join(s.ExtraEnv, ",") != "R=1" {
+			t.Errorf("relay %d settings Path=%q Seed=%d CrashRate=%v KillInterval=%v ExtraEnv=%v",
+				j, s.Path, s.Seed, s.CrashRate, s.KillInterval, s.ExtraEnv)
+		}
+	}
+	// A path left empty builds no copies of that kind.
+	if ws, rs := buildSupervisors(supervisorSpec{workers: 2, relays: 2}); len(ws)+len(rs) != 0 {
+		t.Errorf("empty paths built %d, %d supervisors", len(ws), len(rs))
+	}
+}

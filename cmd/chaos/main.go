@@ -100,6 +100,8 @@ func main() {
 		"crash probability for the supervised relay, 0 to 1 (default: same as -crash-rate; needs -supervise-relay)")
 	relayKillInterval := flag.Duration("relay-kill-interval", 0,
 		"average time between hard kills of the relay (default: same as -kill-interval; 0 = none; needs -supervise-relay)")
+	workers := flag.Int("workers", 1, "number of supervised copies of the -supervise program, 1 to 8 (relayguard; -kill-interval applies to each copy)")
+	relays := flag.Int("relays", 1, "number of supervised copies of the -supervise-relay program, 1 to 8 (-relay-kill-interval applies to each copy)")
 	flag.Parse()
 
 	// flag.Visit lists only flags given on the command line. An explicit
@@ -118,6 +120,9 @@ func main() {
 		log.Fatal("-poison only applies to -target relayguard")
 	}
 	if err := validateUndoAll(*undoAll, *target, *changeLogCheck, *supervise); err != nil {
+		log.Fatal(err)
+	}
+	if err := validateScale(*workers, *relays, *target, *supervise, *superviseRelay); err != nil {
 		log.Fatal(err)
 	}
 	oo := outboxOptions{enabled: *outboxOn, target: *target, supervise: *supervise, superviseRelay: *superviseRelay,
@@ -162,47 +167,44 @@ func main() {
 		sinkURL = "http://" + ln.Addr().String() + "/"
 	}
 
-	var sup, relaySup *sim.Supervisor
-	if *supervise != "" {
-		if _, err := os.Stat(*supervise); err != nil {
-			log.Fatalf("cannot find %s: build it first with .\\dev.ps1 build", *supervise)
+	// Check every binary before starting any supervisor, so a missing one
+	// cannot leave already-started supervisors running as orphans.
+	for _, p := range []string{*supervise, *superviseRelay} {
+		if p == "" {
+			continue
 		}
-		sup = &sim.Supervisor{
-			Path: *supervise, LogPath: filepath.Join("bin", "supervised.log"),
-			CrashRate: *crashRate, KillInterval: *killInterval, Seed: seeds[0],
-			ExtraEnv: superviseEnv(*lease, *poison > 0, sinkURL),
-		}
-		if err := sup.Start(); err != nil {
-			log.Fatalf("supervisor: %v", err)
+		if _, err := os.Stat(p); err != nil {
+			log.Fatalf("cannot find %s: build it first with .\\dev.ps1 build", p)
 		}
 	}
-	if *superviseRelay != "" {
-		if _, err := os.Stat(*superviseRelay); err != nil {
-			log.Fatalf("cannot find %s: build it first with .\\dev.ps1 build", *superviseRelay)
+	workerSups, relayCopies := buildSupervisors(supervisorSpec{
+		workerPath: *supervise, relayPath: *superviseRelay, workers: *workers, relays: *relays,
+		seed: seeds[0], crashRate: *crashRate, killInterval: *killInterval,
+		relayCrashRate: oo.relayCrashRate, relayKillInterval: oo.relayKillInterval,
+		workerEnv: superviseEnv(*lease, *poison > 0, sinkURL), relayEnv: relayEnv(sinkURL, *lease),
+	})
+	var sups, relaySups []*sim.Supervisor
+	stopSups := func() {
+		for _, s := range append(append([]*sim.Supervisor{}, sups...), relaySups...) {
+			s.Stop()
 		}
-		// Crash rate and kill interval default to the worker's but can be
-		// lightened (-relay-*): the relay dies after 8 faulted attempts in
-		// a row, so a shared load can dead-letter a row. Same lease; its
-		// own fault stream (SeedOffset) so the two never crash in lockstep.
-		relaySup = &sim.Supervisor{
-			Path: *superviseRelay, LogPath: filepath.Join("bin", "relay-supervised.log"),
-			CrashRate: oo.relayCrashRate, KillInterval: oo.relayKillInterval, Seed: seeds[0], SeedOffset: sim.RelaySeedOffset,
-			ExtraEnv: relayEnv(sinkURL, *lease),
+	}
+	for i, s := range workerSups {
+		if err := s.Start(); err != nil {
+			stopSups()
+			log.Fatalf("supervisor %d: %v", i, err)
 		}
-		if err := relaySup.Start(); err != nil {
-			if sup != nil {
-				sup.Stop()
-			}
-			log.Fatalf("relay supervisor: %v", err)
+		sups = append(sups, s)
+	}
+	for j, s := range relayCopies {
+		if err := s.Start(); err != nil {
+			stopSups()
+			log.Fatalf("relay supervisor %d: %v", j, err)
 		}
+		relaySups = append(relaySups, s)
 	}
 	exit := func(code int) {
-		if sup != nil {
-			sup.Stop()
-		}
-		if relaySup != nil {
-			relaySup.Stop()
-		}
+		stopSups()
 		if sinkSrv != nil {
 			sinkSrv.Close()
 		}
@@ -223,7 +225,7 @@ func main() {
 
 	fmt.Printf("target=%s seeds=%d-%d customers=%d dup=%.2f reorder=%d poison=%d crash-rate=%.2f kill-interval=%s supervise=%q%s\n",
 		*target, seeds[0], seeds[len(seeds)-1], *customers, *dup, *reorder, *poison, *crashRate, *killInterval, *supervise,
-		relayHeaderSuffix(oo))
+		relayHeaderSuffix(oo)+scaleFields(*workers, *relays))
 	fmt.Println(strings.TrimPrefix(changeLogCheckLine(*target, *changeLogCheck), "- "))
 	if *undoAll != "" {
 		fmt.Println(strings.TrimPrefix(undoAllLine(*undoAll), "- "))
@@ -238,6 +240,15 @@ func main() {
 	var results []runResult
 	for _, s := range seeds {
 		r, err := runOne(ctx, pool, sender, rc, s)
+		// A supervisor that hit its start limit stopped restarting its
+		// program, so this seed's outcome (or its timeout) says nothing
+		// reliable: fail loudly, never carry on with a reused fault seed.
+		// Checked only after runOne returns (no ticker), so a trip mid-seed
+		// is noticed up to -timeout late.
+		if serr := supervisorsErr(sups, relaySups); serr != nil {
+			log.Print(serr)
+			exit(2)
+		}
 		if err != nil {
 			log.Print(err)
 			exit(2)
@@ -246,14 +257,8 @@ func main() {
 		printRun(r, *verbose || len(seeds) == 1)
 	}
 
-	restarts, kills := 0, 0
-	if sup != nil {
-		restarts, kills = sup.Restarts(), sup.Kills()
-	}
-	relayRestarts, relayKills := 0, 0
-	if relaySup != nil {
-		relayRestarts, relayKills = relaySup.Restarts(), relaySup.Kills()
-	}
+	restarts, kills := sumSupervisors(sups)
+	relayRestarts, relayKills := sumSupervisors(relaySups)
 	failing, total, undone, undoRefusals, undoSkipped := 0, 0, 0, 0, 0
 	for _, r := range results {
 		total += len(r.violations)
@@ -282,7 +287,10 @@ func main() {
 	if *outboxOn {
 		outboxResult = outboxResultFields(sumOutbox(results), relayRestarts, relayKills)
 	}
-	fmt.Println(resultLine(*target, len(results), failing, total, restarts, kills, undoResult+outboxResult))
+	// workers/relays come last and only when > 1, so single-process RESULT
+	// lines stay byte-identical (TestResultLineScale).
+	fmt.Println(resultLine(*target, len(results), failing, total, restarts, kills,
+		undoResult+outboxResult+scaleFields(*workers, *relays)))
 
 	if *out != "" {
 		// -lease only reaches a worker the harness starts itself; with an
@@ -302,6 +310,9 @@ func main() {
 		if *outboxOn {
 			meta = append(meta, outboxCheckLine(*target, *changeLogCheck, oo),
 				relayMetaLine(oo, relayRestarts, relayKills))
+		}
+		if *workers > 1 || *relays > 1 {
+			meta = append(meta, scaleMetaLine(*workers, *relays, *superviseRelay != ""))
 		}
 		if *supervise != "" {
 			meta = append(meta, "- Worker binary: "+binaryBuildInfo(*supervise))
@@ -651,6 +662,120 @@ func relayMetaLine(o outboxOptions, restarts, kills int) string {
 	}
 	return fmt.Sprintf("- Relay: lease %s, send timeout %s, crash-rate %.2f, kill-interval %s, process restarts %d (of which hard kills: %d)",
 		o.lease, relaySendTimeout(o.lease), o.relayCrashRate, o.relayKillInterval, restarts, kills)
+}
+
+// validateScale checks -workers and -relays. Each copy needs its own supervisor
+// to exist, so more than one needs the matching -supervise flag; the naive
+// receiver owns port 8080 and only one can run.
+func validateScale(workers, relays int, target, supervise, superviseRelay string) error {
+	switch {
+	case workers < 1 || workers > sim.MaxSupervisors:
+		return fmt.Errorf("-workers must be between 1 and %d, got %d", sim.MaxSupervisors, workers)
+	case relays < 1 || relays > sim.MaxSupervisors:
+		return fmt.Errorf("-relays must be between 1 and %d, got %d", sim.MaxSupervisors, relays)
+	case workers > 1 && supervise == "":
+		return fmt.Errorf("-workers > 1 needs -supervise")
+	case workers > 1 && target == "naive":
+		return fmt.Errorf("-workers > 1 does not apply to -target naive (one naive receiver can own port 8080)")
+	case relays > 1 && superviseRelay == "":
+		return fmt.Errorf("-relays > 1 needs -supervise-relay")
+	}
+	return nil
+}
+
+// supervisorSpec is what buildSupervisors needs. A path left empty builds no
+// supervisors of that kind.
+type supervisorSpec struct {
+	workerPath, relayPath           string
+	workers, relays                 int
+	seed                            int64
+	crashRate, relayCrashRate       float64
+	killInterval, relayKillInterval time.Duration
+	workerEnv, relayEnv             []string
+}
+
+// buildSupervisors constructs (does not start) every worker and relay copy.
+// Each copy gets its own SeedOffset, log file and start limit; kept apart from
+// main so a test can check that no copy shares a FAULT_SEED stream.
+// The relay's crash rate and kill interval default to the worker's but can be
+// lightened (-relay-*): the relay dies after 8 faulted attempts in a row, so a
+// shared load can dead-letter a row.
+func buildSupervisors(sp supervisorSpec) (workers, relays []*sim.Supervisor) {
+	if sp.workerPath != "" {
+		for i := 0; i < sp.workers; i++ {
+			workers = append(workers, &sim.Supervisor{
+				Path: sp.workerPath, LogPath: supervisorLogPath("supervised", i),
+				CrashRate: sp.crashRate, KillInterval: sp.killInterval, Seed: sp.seed,
+				SeedOffset: sim.WorkerSeedOffset(i), MaxStarts: sim.MaxStartsPerSupervisor,
+				ExtraEnv: sp.workerEnv,
+			})
+		}
+	}
+	if sp.relayPath != "" {
+		for j := 0; j < sp.relays; j++ {
+			relays = append(relays, &sim.Supervisor{
+				Path: sp.relayPath, LogPath: supervisorLogPath("relay-supervised", j),
+				CrashRate: sp.relayCrashRate, KillInterval: sp.relayKillInterval, Seed: sp.seed,
+				SeedOffset: sim.RelaySeedOffsetFor(j), MaxStarts: sim.MaxStartsPerSupervisor,
+				ExtraEnv: sp.relayEnv,
+			})
+		}
+	}
+	return workers, relays
+}
+
+// supervisorLogPath keeps index 0 at bin/<base>.log (CI uploads that path) and
+// gives the others bin/<base>-<i>.log.
+func supervisorLogPath(base string, i int) string {
+	if i == 0 {
+		return filepath.Join("bin", base+".log")
+	}
+	return filepath.Join("bin", fmt.Sprintf("%s-%d.log", base, i))
+}
+
+// sumSupervisors adds up restarts and hard kills over supervisors.
+func sumSupervisors(sups []*sim.Supervisor) (restarts, kills int) {
+	for _, s := range sups {
+		restarts += s.Restarts()
+		kills += s.Kills()
+	}
+	return restarts, kills
+}
+
+// supervisorsErr is the first supervisor error (start limit reached), if any.
+func supervisorsErr(groups ...[]*sim.Supervisor) error {
+	for _, g := range groups {
+		for _, s := range g {
+			if err := s.Err(); err != nil {
+				return fmt.Errorf("supervisor failed: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+// scaleFields is the " workers=N relays=M" suffix of the header and RESULT
+// lines. A count appears only when > 1, so single-process lines are unchanged.
+func scaleFields(workers, relays int) string {
+	s := ""
+	if workers > 1 {
+		s += fmt.Sprintf(" workers=%d", workers)
+	}
+	if relays > 1 {
+		s += fmt.Sprintf(" relays=%d", relays)
+	}
+	return s
+}
+
+// scaleMetaLine is the results-file line for multi-process runs. The kill
+// intervals are per process, which the reader must know to compare fault load.
+func scaleMetaLine(workers, relays int, relaySupervised bool) string {
+	relayText := "relay copies: n/a"
+	if relaySupervised {
+		relayText = fmt.Sprintf("relay copies: %d", relays)
+	}
+	return fmt.Sprintf("- Processes: worker copies: %d, %s. Restart and hard-kill counts are sums over all copies. "+
+		"-kill-interval and -relay-kill-interval apply to EACH process, so the total kill rate grows with the number of copies", workers, relayText)
 }
 
 // resultLine is the RESULT line; suffix holds the optional per-mode fields.

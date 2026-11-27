@@ -407,7 +407,44 @@ main level with origin. This Status edit is committed with 7a (step 7's first co
   reason <= 1000 (reason was stale too); addr_test case "index 200"; chaos WriteString+WriteByte; sim_test assigns
   id1/id2 (%q). /verify: vet/gofmt ok, test 16 pkgs ok, build ok, chaos 1-3 `RESULT target=relayguard seeds=3
   failing_seeds=0 violations=0 restarts=38 hard_kills=4` (scratchpad, not evidence); db-test not needed (no DB test
-  changed); receiver stopped, reset-data done. Committed with this Status edit and pushed (user OK).
+  changed); receiver stopped, reset-data done. COMMITTED e21fee9 and PUSHED (user OK). CI run 46057114963 success
+  (test 19:30:07Z->19:31:05Z, 164 top-level TestDB* PASS, 0 SKIP; chaos ->19:32:10Z): R1 `RESULT target=relayguard
+  seeds=3 failing_seeds=0 violations=0 restarts=34 hard_kills=3`, R2 seeds=1 0 viol, R3 seeds=2 0 viol
+  (duplicates_absorbed=42), N1 naive violations=60, all GATE PASS (log: scratchpad of session f95e1b9d-...,
+  run_46057114963.log, not evidence; its violations=5 RESULT line is the gate self-test's canned dup-field.txt).
+  This line is uncommitted (goes with the next commit).
+- Phase 10 (2026-11-27, session 15): plan APPROVED (all defaults Q1-Q9), docs/phase10-plan.md (steps 10a-10e, 10b
+  implementer OPUS). Lead deviation in 10a: fault-seed offsets spaced 5000 (not 1000), N/M <= 8 (note in the plan).
+  UNCOMMITTED (go with the 10a commit): docs/phase10-plan.md, ROADMAP Phase 10 status, CLAUDE.md. 10a IMPLEMENTED
+  (sonnet): internal/sim/supervise.go (SeedSpacing 5000, MaxStartsPerSupervisor 4999, MaxSupervisors 8,
+  WorkerSeedOffset/RelaySeedOffsetFor, Supervisor.MaxStarts + Err()), cmd/chaos -workers/-relays (validateScale,
+  supervisor slices, stopSups, supervisorsErr checked after each runOne -> exit 2), tests in both packages; 6
+  mutations each fail a named test. Lead smokes (scratchpad smoke10a_*, not evidence): crash 1-3 -workers 4 `RESULT
+  target=relayguard seeds=3 failing_seeds=0 violations=0 restarts=38 hard_kills=12 workers=4` (all 4 logs applied
+  events); -workers 1 `... restarts=32 hard_kills=0`, rerun `... restarts=32 hard_kills=2` (0 = timing); naive
+  -workers 2 refused exit 1. Receiver stopped, reset-data done.
+  Review r1 (Opus) CHANGES REQUIRED (1 blocking: per-copy SeedOffset/MaxStarts built inline in main, untested;
+  should-fix: relay binary missing -> orphaned workers; guard only checked after runOne; nits) -> ALL FIXED (sonnet):
+  buildSupervisors(supervisorSpec) + exported (*Supervisor).FaultSeedForStart (childEnv uses it),
+  TestBuildSupervisorsPerCopySettings (mutations: all workers WorkerSeedOffset(0) -> main_test.go:523; drop MaxStarts
+  -> :526), os.Stat both binaries before any Start, comment at the supervisorsErr check, nits; vet/gofmt/test/build ok.
+  The r1 note "CI R4 must also upload bin/supervised-*.log" is in the plan's 10d section.
+  Handoff (2026-11-27, session 15): review r2 (Opus) APPROVED (re-ran mutation A: fails main_test.go:523; restored,
+  cmp ok). Open r2 nits (lead, small): main.go:686 supervisorLogPath doc comment detached (move above :729);
+  optional: TestBuildSupervisorsPerCopySettings also asserts Seed/CrashRate/KillInterval/env for worker 0 vs relay 0.
+  The smokes above ran BEFORE the r1 fixes (buildSupervisors refactor): rerun them (crash 1-3 -workers 4, then
+  -workers 1) as part of /verify. EXACT NEXT STEP: r2 nits -> /verify (test, build, chaos smokes; db-test not needed, no DB
+  test changed) -> checkpoint B: commit 10a with docs/phase10-plan.md, ROADMAP, CLAUDE.md (user OK) -> push (user
+  OK) -> watch CI -> tick ROADMAP 10a -> 10b (implementer OPUS, per plan).
+  Uncommitted: cmd/chaos/{main.go,main_test.go}, internal/sim/{supervise.go,supervise_test.go} (10a),
+  docs/phase10-plan.md (new), docs/ROADMAP.md (Phase 10 status), CLAUDE.md. e21fee9's CI line above is also uncommitted.
+  No project processes running; dev DB reset; Postgres up.
+  2026-11-27 (session 16): r2 nits DONE by the lead (supervisorLogPath comment moved; per-copy test also checks
+  Path/Seed/CrashRate/KillInterval/ExtraEnv per kind; mutation relay CrashRate = worker's -> main_test.go:567,
+  restored, cmp ok). /verify: test 16 pkgs ok, build ok, chaos 1-3 `RESULT target=relayguard seeds=3 failing_seeds=0
+  violations=0 restarts=35 hard_kills=5`; -workers 4 `... restarts=49 hard_kills=16 workers=4` (all 4 logs active);
+  -workers 1 `... restarts=37 hard_kills=6` (scratchpad, not evidence); receiver stopped, reset-data done.
+  10a COMMITTED (user OK), NOT pushed yet.
   Next: Phase 10 (needs planner + user approval) or the larger Final polish items above (need a plan/user OK).
 - Model policy ADOPTED by the user 2026-11-14 (see Token discipline, Agent models). Conserve tokens wherever possible.
 - Incident (2026-11-13): the experiment-runner ran `taskkill /IM python.exe` to kill a stray interactive python it

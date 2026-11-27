@@ -26,13 +26,26 @@ type Supervisor struct {
 	// single-supervisor runs exactly as before.
 	SeedOffset int64
 	ExtraEnv   []string // e.g. WORKER_LEASE=1s, FAULT_POISON=1
+	// MaxStarts, when > 0, is the most starts allowed. Reaching it stops the
+	// restarts and sets Err instead of running on: another start would use a
+	// FAULT_SEED inside the next supervisor's range. 0 = no limit.
+	MaxStarts int
 
 	mu     sync.Mutex
 	cmd    *exec.Cmd
 	starts int
 	kills  int
+	err    error
 	cancel context.CancelFunc
 	done   chan struct{}
+}
+
+// Err is non-nil once the supervisor stopped restarting because it reached
+// MaxStarts. The run's result is then not trustworthy: the caller must fail.
+func (s *Supervisor) Err() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.err
 }
 
 func (s *Supervisor) Start() error {
@@ -55,6 +68,13 @@ func (s *Supervisor) run(ctx context.Context, logFile *os.File) {
 	defer logFile.Close()
 	for ctx.Err() == nil {
 		s.mu.Lock()
+		if s.MaxStarts > 0 && s.starts >= s.MaxStarts {
+			s.err = fmt.Errorf("%s: reached %d starts, the limit that keeps FAULT_SEED streams apart; not restarting",
+				s.Path, s.starts)
+			s.mu.Unlock()
+			fmt.Fprintf(logFile, "supervisor: %v\n", s.err)
+			return
+		}
 		s.starts++
 		cmd := exec.Command(s.Path)
 		cmd.Env = s.childEnv(s.starts)
@@ -114,6 +134,33 @@ func faultSeed(seed, offset int64, starts int) int64 {
 // has a few hundred).
 const RelaySeedOffset = 50000
 
+// SeedSpacing is the gap between the SeedOffsets of supervisors of the same
+// kind (-workers / -relays). FAULT_SEED is Seed*100000 + offset + starts, so
+// streams stay disjoint while every supervisor has fewer than SeedSpacing
+// starts. A 20-seed crash run already needed 343 restarts for one worker, so
+// 1000 would be tight; 5000 leaves a wide margin and fits 8 of each kind:
+// workers use 0..35000 (+ starts < 40000 < RelaySeedOffset), relays use
+// 50000..85000 (+ starts < 90000), so no offset reaches the next seed's range
+// at 100000. MaxStartsPerSupervisor enforces the bound.
+const SeedSpacing = 5000
+
+// MaxStartsPerSupervisor is the Supervisor.MaxStarts chaos sets: starts stay in
+// 1..SeedSpacing-1, so the highest FAULT_SEED stays below the next offset. That
+// is one tighter than strictly needed (the next supervisor's first seed is
+// offset+SeedSpacing+1); the spare value is deliberate margin.
+const MaxStartsPerSupervisor = SeedSpacing - 1
+
+// MaxSupervisors is the most worker (or relay) copies one run may start.
+const MaxSupervisors = 8
+
+// WorkerSeedOffset is the SeedOffset of worker i (0-based). Worker 0 keeps 0, so
+// single-worker runs are unchanged.
+func WorkerSeedOffset(i int) int64 { return int64(i) * SeedSpacing }
+
+// RelaySeedOffsetFor is the SeedOffset of relay j (0-based). Relay 0 keeps
+// RelaySeedOffset, so single-relay runs are unchanged.
+func RelaySeedOffsetFor(j int) int64 { return RelaySeedOffset + int64(j)*SeedSpacing }
+
 // Stop kills the program and stops restarting it.
 func (s *Supervisor) Stop() {
 	s.cancel()
@@ -148,7 +195,13 @@ func (s *Supervisor) Kills() int {
 func (s *Supervisor) childEnv(start int) []string {
 	return append(append(cleanEnv(), s.ExtraEnv...),
 		fmt.Sprintf("FAULT_CRASH_RATE=%g", s.CrashRate),
-		fmt.Sprintf("FAULT_SEED=%d", faultSeed(s.Seed, s.SeedOffset, start)))
+		fmt.Sprintf("FAULT_SEED=%d", s.FaultSeedForStart(start)))
+}
+
+// FaultSeedForStart is the FAULT_SEED the start-th start (1-based) runs with.
+// Exported so chaos can test that each copy it builds gets its own stream.
+func (s *Supervisor) FaultSeedForStart(start int) int64 {
+	return faultSeed(s.Seed, s.SeedOffset, start)
 }
 
 // cleanEnv drops the single-purpose crash switches so a leftover shell
