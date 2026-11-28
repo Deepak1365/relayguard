@@ -2,6 +2,7 @@ package sim
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"time"
@@ -39,7 +40,13 @@ func (s *Sender) WaitHealthy(timeout time.Duration) bool {
 }
 
 func (s *Sender) Send(payload []byte) (int, error) {
-	req, err := http.NewRequest(http.MethodPost, s.URL, bytes.NewReader(payload))
+	return s.SendContext(context.Background(), payload)
+}
+
+// SendContext is Send that gives up when ctx is cancelled (load runs use it so
+// Ctrl+C does not wait for in-flight requests).
+func (s *Sender) SendContext(ctx context.Context, payload []byte) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.URL, bytes.NewReader(payload))
 	if err != nil {
 		return 0, err
 	}

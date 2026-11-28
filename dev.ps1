@@ -24,6 +24,20 @@ switch ($Task) {
     "worker"         { go run ./cmd/worker }
     "relay"          { go run ./cmd/relay }
     "naive"          { go run ./cmd/naive }
+    "loadgen"        {
+        # loadgen's arguments are passed as ONE quoted string, e.g.
+        #   dev.ps1 loadgen "drain -k 200 -workers 2 -out results\l1.txt"
+        # Why: this script has its own param block (and so PowerShell's common
+        # parameters): an unquoted "-out" is rejected as ambiguous with
+        # -OutVariable, and a bare "200" would bind to -Count. The string is
+        # split on whitespace, so arguments cannot contain spaces.
+        # Uses the built bin\loadgen.exe so the binary carries its vcs stamp.
+        if (-not (Test-Path "bin\loadgen.exe")) { Write-Host "run .\dev.ps1 build first"; exit 1 }
+        $lgArgs = @()
+        if ($Path) { $lgArgs = @($Path -split '\s+' | Where-Object { $_ -ne "" }) }
+        & "bin\loadgen.exe" @lgArgs
+        exit $LASTEXITCODE
+    }
     "listen"         { stripe listen --all-snapshot --forward-to 127.0.0.1:8080/webhooks/stripe }
     "trigger"        { stripe trigger customer.created }
     "send" {
@@ -60,17 +74,17 @@ switch ($Task) {
         $env:RELAYGUARD_DB_TESTS = "1"
         # -p 1: the packages share the same tables, so they must not run in
         # parallel or one package's TRUNCATE wipes another's rows mid-test.
-        go test -count=1 -p 1 -v ./cmd/worker/ ./cmd/relay/ ./cmd/naive/ ./internal/dbtest/ ./internal/sim/ ./internal/admin/ ./internal/adminhttp/
+        go test -count=1 -p 1 -v ./cmd/worker/ ./cmd/relay/ ./cmd/naive/ ./internal/dbtest/ ./internal/sim/ ./internal/admin/ ./internal/adminhttp/ ./internal/loadgen/
         exit $LASTEXITCODE
     }
     "build" {
         # Stop at the first failure: checking only the last exit code would
         # report success after an earlier binary failed to build.
-        foreach ($name in @("worker", "relay", "naive", "chaos", "admin")) {
+        foreach ($name in @("worker", "relay", "naive", "chaos", "admin", "loadgen")) {
             go build -o "bin\$name.exe" "./cmd/$name"
             if ($LASTEXITCODE -ne 0) { Write-Host "build of bin\$name.exe failed"; exit $LASTEXITCODE }
         }
-        Write-Host "built bin\worker.exe, bin\relay.exe, bin\naive.exe, bin\chaos.exe, bin\admin.exe"
+        Write-Host "built bin\worker.exe, bin\relay.exe, bin\naive.exe, bin\chaos.exe, bin\admin.exe, bin\loadgen.exe"
     }
     default {
         Write-Host "Tasks:"
@@ -88,6 +102,7 @@ switch ($Task) {
         Write-Host "  reset-data             empty app tables, inbox, change_log, admin_actions, outbox (keeps schema)"
         Write-Host "  test                   go vet + go test"
         Write-Host "  db-test                DB integration tests (TRUNCATES inbox, app, change_log, admin_actions, outbox)"
-        Write-Host "  build                  build worker, relay, naive, chaos and admin into bin\"
+        Write-Host "  build                  build worker, relay, naive, chaos, admin and loadgen into bin\"
+        Write-Host "  loadgen drain|rate ... load generator (L1 drain, L2 open-loop rate); needs build, a receiver, an empty inbox"
     }
 }

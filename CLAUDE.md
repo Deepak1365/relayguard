@@ -460,7 +460,64 @@ main level with origin. This Status edit is committed with 7a (step 7's first co
   taken, so 10e extends 0009 or adds 0010. /verify: test 16 pkgs ok, build ok, db-test 167 TestDB* PASS 0 FAIL 0 SKIP,
   chaos 1-3 `RESULT target=relayguard seeds=3 failing_seeds=0 violations=0 restarts=35 hard_kills=5`, hot -workers 4
   -customers 2 -max-invoices 20 `... restarts=24 hard_kills=9 workers=4` (scratchpad, not evidence); receiver stopped,
-  reset-data done. 10b COMMITTED and PUSHED (user OK). Next: watch CI, tick ROADMAP 10b, then 10c.
+  reset-data done. 10b COMMITTED d801231 and PUSHED (user OK). CI run 46106071591 success (test
+  04:07:42Z->04:08:32Z, 167 top-level TestDB* PASS, 0 FAIL/SKIP; chaos 04:07:43Z->04:09:30Z): R1 `RESULT
+  target=relayguard seeds=3 failing_seeds=0 violations=0 restarts=32 hard_kills=3`, R2 `RESULT target=relayguard
+  seeds=1 failing_seeds=0 violations=0 restarts=27 hard_kills=2`, R3 `RESULT target=relayguard seeds=2 failing_seeds=0
+  violations=0 restarts=37 hard_kills=15 outbox_rows=160 raw_deliveries=200 effects=160 duplicates_absorbed=40
+  relay_restarts=39 relay_kills=7`, N1 `RESULT target=naive seeds=3 failing_seeds=3 violations=60 restarts=35
+  hard_kills=1`, all GATE PASS (log: scratchpad of session cda7b95f-..., run_46106071591.log, not evidence).
+  ROADMAP 10b ticked.
+  Handoff (2026-11-28, session 16): 10a and 10b DONE and pushed (main level with origin). Uncommitted: only this
+  Status edit and the ROADMAP 10b tick (go with the 10c commit). No agents or project processes running; dev DB
+  reset; Postgres up. EXACT NEXT STEP: 10c (load generator, cmd/loadgen) per docs/phase10-plan.md "### 10c"
+  (implementer sonnet, reviewer Opus); it needs only the plan, no new user decision.
+  Handoff (2026-11-27, session 17): 10c IMPLEMENTED (sonnet), NOT verified by the lead, NOT reviewed, NOT committed.
+  Files (UNCOMMITTED): cmd/loadgen/main.go, internal/loadgen/{percentile,openloop,db,workers,report}.go +
+  loadgen_test.go, helpers_test.go, db_test.go (3 TestDB*), scripts/hw-info.ps1, dev.ps1 (loadgen task, build
+  bin/loadgen.exe, db-test adds ./internal/loadgen/). Implementer report: vet/gofmt ok, test 17 pkgs ok, build ok,
+  db-test 170 TestDB* PASS 0 FAIL 0 SKIP (was 167). Workers started by loadgen via plain exec (not Supervisor),
+  PlainWorkerEnv strips FAULT_* and sets crash/poison 0; both modes refuse a non-empty inbox; drain start =
+  clock_timestamp() before worker launch, end = max(processed_at) (caveat printed). Smoke (scratchpad of session
+  a03edfc9-..., drain.txt/rate.txt, not evidence): `RESULT mode=drain workers=2 k=200 processed=200 dead=0
+  drain_seconds=2.504094 events_per_sec=79.87 ...`; `RESULT mode=rate rate=20 warmup=2s measure=5s workers=1 sent=140
+  measured=100 ack_ok=100 ack_failed=0 ack_p50_ms=2.220 ack_p99_ms=4.352 db_p50_ms=246.463 db_p99_ms=490.510 ...`.
+  Mutations: closed loop -> loadgen_test.go:112/:116; latency from actual send -> :145; nearest-rank off by one ->
+  :49; all-measured -> :164. OPEN for reviewer/user: dev.ps1 loadgen takes args as ONE quoted string (param-block
+  clash with -out/-Count); L1 N=8 conn estimate 200 > max_connections 100 (WARNING only; decide pool size or
+  max_connections before 10e); db percentiles cover only 2xx-acked events. Receiver stopped, reset-data done.
+  EXACT NEXT STEP: lead checks the diff (git diff dev.ps1, read cmd/loadgen + internal/loadgen), then reviewer (Opus)
+  r1, fixes, /verify (reset-data BEFORE db-test), checkpoint B commit 10c with CLAUDE.md + ROADMAP (tick 10c), push.
+  Handoff (2026-11-28, session 18): lead checked the diff (ok); hw-info.ps1 ran fine once Docker Desktop was started
+  (i7-12700H 14c/20t, 15.7 GiB, AC; Docker 20 CPUs ~8 GB; PG 17.11 max_connections=100). Review r1 (Opus) APPROVED,
+  0 blocking, 5 should-fix + 7 nits: (1) hw-info docker errors land in values -> check $LASTEXITCODE; (2)
+  deadlocks_after may undercount (stats flush on backend exit) -> wait for backends; (3) signal.NotifyContext so
+  Ctrl+C stops workers, ctx into send/wait loops (10e brief: tasklist worker.exe empty before each run, stop loadgen
+  with Ctrl+C not /F); (4) measured conn_peak in both RESULT lines (reviewer: do NOT change Postgres for N=8; pools
+  are lazy, expect ~1-2 conns/worker; cap via pool_max_conns=2 only if conn_peak nears 100); (5) helper-process test
+  for "worker exit fails the run"; nits: drain caveat wording, reject stray args, db_* coverage caveat, Plan
+  ns-truncation comment, "fault injection: off for workers started by loadgen", `<` window edge. Nit 6 for the 10e
+  brief: record `go version -m bin\loadgen.exe bin\worker.exe` and how the receiver was started; 10e should call
+  bin\loadgen.exe directly (dev.ps1 quoting accepted). Reviewer verified Go NearestRank == SQL percentile_disc for
+  n 1..1e6 (scratchpad pct/). ALL fixes APPLIED (sonnet, finished): hw-info $LASTEXITCODE checks; settleStats fixed
+  2 s wait (no app_name to tell backends apart; caveat says so); NotifyContext + exit 130 "interrupted, no RESULT
+  line"; NEW sim.Sender.SendContext in internal/sim/deliver.go (Send wraps it; outside the brief, touches the chaos
+  send path -> run the chaos smoke in /verify); conn_peak via loadgen.ConnCount (0 on -workers 0 path);
+  workers_test.go TestMain helper (LOADGEN_HELPER), mutation drop `w.failed <-` -> workers_test.go:40; nits done.
+  Its report: vet/gofmt/test/build ok, db-test 170 TestDB* PASS 0 FAIL 0 SKIP; smoke `RESULT mode=drain workers=2
+  k=200 processed=200 dead=0 drain_seconds=2.738915 events_per_sec=73.02 ... conn_peak=4`, rate 20/s `... conn_peak=3`
+  (scratchpad, not evidence). NOT done: Ctrl+C smoke (Windows console ctrl event would hit its shell); cancel path
+  only by reading. Receiver stopped, reset-data done, LF endings. EXACT NEXT STEP: lead skims git diff (esp.
+  internal/sim/deliver.go), decides on a short r2 (SendContext is beyond the list: a light Opus r2 of the r1 fixes is
+  reasonable), /verify incl. chaos 1-3, checkpoint B: commit 10c with CLAUDE.md + ROADMAP (tick 10c) (user OK), push.
+  2026-11-28 (session 19): lead skimmed the diff (SendContext = Send with Background ctx; chaos path unchanged).
+  Review r2 (Opus) APPROVED; its should-fix + 3 nits done by the lead: TestOpenLoopStopsOnCancel (mutations: drop
+  the cancel break -> loadgen_test.go:294; Send gets context.Background() -> :288; restored, cmp ok);
+  loadgen.ErrWorkerExited wraps Failed() errors, rate mode prints no RESULT line on a dead worker (drain timeout
+  still prints one); interrupt message "treat any output of this run as incomplete"; -workers 0 caveat. /verify:
+  test 17 pkgs ok, build ok, chaos 1-3 `RESULT target=relayguard seeds=3 failing_seeds=0 violations=0 restarts=36
+  hard_kills=4`, db-test 170 TestDB* PASS 0 FAIL 0 SKIP (scratchpad, not evidence); receiver stopped, reset-data done.
+  10e brief: a loadgen run that exits non-zero is not evidence.
   Next: Phase 10 (needs planner + user approval) or the larger Final polish items above (need a plan/user OK).
 - Model policy ADOPTED by the user 2026-11-14 (see Token discipline, Agent models). Conserve tokens wherever possible.
 - Incident (2026-11-13): the experiment-runner ran `taskkill /IM python.exe` to kill a stray interactive python it
