@@ -444,7 +444,23 @@ main level with origin. This Status edit is committed with 7a (step 7's first co
   restored, cmp ok). /verify: test 16 pkgs ok, build ok, chaos 1-3 `RESULT target=relayguard seeds=3 failing_seeds=0
   violations=0 restarts=35 hard_kills=5`; -workers 4 `... restarts=49 hard_kills=16 workers=4` (all 4 logs active);
   -workers 1 `... restarts=37 hard_kills=6` (scratchpad, not evidence); receiver stopped, reset-data done.
-  10a COMMITTED (user OK), NOT pushed yet.
+  10a COMMITTED 4d3c7e7 and PUSHED (user OK). CI run 46063698925 success (test 20:26:58Z->20:28:02Z, 164 top-level
+  TestDB* PASS, 0 FAIL/SKIP; chaos ->20:28:56Z): R1 `RESULT target=relayguard seeds=3 failing_seeds=0 violations=0
+  restarts=33 hard_kills=2`, R2 `RESULT target=relayguard seeds=1 failing_seeds=0 violations=0 restarts=31
+  hard_kills=3`, R3 `RESULT target=relayguard seeds=2 failing_seeds=0 violations=0 restarts=36 hard_kills=18
+  outbox_rows=162 raw_deliveries=203 effects=162 duplicates_absorbed=41 relay_restarts=37 relay_kills=8`, N1 `RESULT
+  target=naive seeds=3 failing_seeds=3 violations=69 restarts=40 hard_kills=2`, all GATE PASS (log: scratchpad of
+  session cda7b95f-..., run_46063698925.log, not evidence). ROADMAP 10a ticked (uncommitted, goes with 10b).
+  10b (session 16): IMPLEMENTED (implementer OPUS): cmd/worker/concurrency_db_test.go (TestDBConcurrentWorkersHotCustomer,
+  TestDBConcurrentSubscriptionInsertRace, TestDBChainIdOrderMatchesCommitOrder), lock-order comment at app.Apply +
+  main.go fence, docs/decisions/0009-concurrent-workers-lock-order.md, exported sim.CheckChangeLogPrefixes (+test).
+  No production behaviour change. Mutations (a)-(d) each fail a named test 20/20 (details: phase10-plan.md 10b note).
+  Review r1 (Opus) CHANGES REQUIRED (1 blocking: false wait-chain sentence in 0009; plan note missing; subscription
+  contention overclaim; nits) -> all fixed by the lead; r2 APPROVED, its 3 optional nits applied. 10e: 0009 already
+  taken, so 10e extends 0009 or adds 0010. /verify: test 16 pkgs ok, build ok, db-test 167 TestDB* PASS 0 FAIL 0 SKIP,
+  chaos 1-3 `RESULT target=relayguard seeds=3 failing_seeds=0 violations=0 restarts=35 hard_kills=5`, hot -workers 4
+  -customers 2 -max-invoices 20 `... restarts=24 hard_kills=9 workers=4` (scratchpad, not evidence); receiver stopped,
+  reset-data done. 10b COMMITTED and PUSHED (user OK). Next: watch CI, tick ROADMAP 10b, then 10c.
   Next: Phase 10 (needs planner + user approval) or the larger Final polish items above (need a plan/user OK).
 - Model policy ADOPTED by the user 2026-11-14 (see Token discipline, Agent models). Conserve tokens wherever possible.
 - Incident (2026-11-13): the experiment-runner ran `taskkill /IM python.exe` to kill a stray interactive python it

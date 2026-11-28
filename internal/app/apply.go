@@ -55,6 +55,28 @@ type Hooks struct {
 // the branch's last state write, so a stale or failed apply enqueues nothing.
 // If Apply returns an error, the caller must roll tx back: some writes, their
 // log rows and outbox rows may already be in it.
+//
+// Lock order with several workers (reasoning, written out with citations in
+// docs/decisions/0009; TestDBConcurrentWorkersHotCustomer measures 0
+// deadlocks on a hot customer, which supports it but does not prove it).
+// The worker's transaction (cmd/worker process) can wait at two points only:
+//  1. the fence on its own inbox row, taken first, so it holds nothing yet;
+//  2. one entity row: the customer (addCredits, FOR NO KEY UPDATE) for
+//     invoice.paid, the subscription (pre-read FOR NO KEY UPDATE, or the
+//     upsert waiting on a concurrent inserter) for subscription events, or
+//     for customer.created the unique stripe_customer_id insert (it waits
+//     only if two different events create the same customer).
+//
+// While waiting at 2 it holds its own inbox row (only a fence for the same
+// row can wait on it, and that one holds nothing) and, for invoice.paid, FOR
+// KEY SHARE on the customer from a foreign key (no worker takes a lock that
+// conflicts with KEY SHARE). Once it holds the entity row it only writes that
+// row, inserts rows keyed on its own event (change_log, outbox) and updates
+// its own inbox row: it never waits again. So no worker can wait for a
+// worker that waits for it: no cycle. FOR UPDATE in addCredits would break
+// this, because it conflicts with the other worker's KEY SHARE (see
+// addCredits). Admin transactions (undo, replay, preview) take other locks
+// and are covered by their own tests, not by this argument.
 func Apply(ctx context.Context, tx pgx.Tx, rec *changelog.Recorder, out *outbox.Writer, evt stripeevent.Event, hooks Hooks) error {
 	if rec == nil {
 		// No silent "apply without logging" mode: a write missing from the

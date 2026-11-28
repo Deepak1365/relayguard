@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
@@ -152,6 +153,22 @@ func TestCheckChain(t *testing.T) {
 		}
 		if got == nil || got.Kind != c.wantKind || !strings.Contains(got.Detail, c.wantText) {
 			t.Errorf("%s: %+v, want %s containing %q", c.name, got, c.wantKind, c.wantText)
+		}
+	}
+}
+
+// An empty prefix matches every row (left(x, 0) is the empty string), so a caller's typo
+// would turn a scoped check into a whole-database one. It must be refused
+// before any query runs (the nil pool proves no query is attempted).
+func TestCheckChangeLogPrefixesRefusesEmpty(t *testing.T) {
+	for _, p := range [][3]string{
+		{"", "cus_x_", "sub_x_"},
+		{"evt_x_", "", "sub_x_"},
+		{"evt_x_", "cus_x_", ""},
+	} {
+		if _, err := CheckChangeLogPrefixes(context.Background(), nil, p[0], p[1], p[2]); err == nil ||
+			!strings.Contains(err.Error(), "empty scope prefix") {
+			t.Errorf("CheckChangeLogPrefixes(%q, %q, %q): err %v, want an empty-prefix refusal", p[0], p[1], p[2], err)
 		}
 	}
 }

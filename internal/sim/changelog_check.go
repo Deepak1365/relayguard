@@ -86,6 +86,23 @@ func CheckChangeLog(ctx context.Context, pool *pgxpool.Pool, seed int64) ([]Viol
 	return checkChangeLog(ctx, pool, seedScope(seed))
 }
 
+// CheckChangeLogPrefixes runs the same checks as CheckChangeLog on an
+// explicit scope: inbox events whose event_id starts with events, customers
+// whose stripe_customer_id starts with customers, subscriptions whose
+// stripe_subscription_id starts with subscriptions (exact prefixes, see
+// changeLogScope). It exists for DB tests outside this package (cmd/worker's
+// concurrency tests), which run the real worker but must name their events
+// evt_dbtest_...: dbtest.Truncate refuses any other inbox rows, so a seed
+// scope cannot be used there. Empty prefixes are refused because they would
+// silently widen the scope to every row.
+func CheckChangeLogPrefixes(ctx context.Context, pool *pgxpool.Pool, events, customers, subscriptions string) ([]Violation, error) {
+	if events == "" || customers == "" || subscriptions == "" {
+		return nil, fmt.Errorf("change_log check: empty scope prefix (events %q, customers %q, subscriptions %q)",
+			events, customers, subscriptions)
+	}
+	return checkChangeLog(ctx, pool, changeLogScope{events: events, customers: customers, subscriptions: subscriptions})
+}
+
 func checkChangeLog(ctx context.Context, pool *pgxpool.Pool, sc changeLogScope) ([]Violation, error) {
 	v, err := checkApplyCounts(ctx, pool, sc)
 	if err != nil {

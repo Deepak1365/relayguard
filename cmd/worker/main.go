@@ -227,6 +227,9 @@ func (w *worker) process(ctx context.Context, id int64, tok claimToken) error {
 	// mid-apply even if our lease expires (TestDBFenceLockBlocksReclaimMidApply),
 	// while an admin transaction's foreign-key KEY SHARE on the row does not
 	// make us wait (TestDBKeyShareDoesNotBlockClaimOrFence).
+	// Taken first, before any app row: this is wait point 1 of the lock-order
+	// argument at app.Apply (the argument for why several workers cannot
+	// deadlock each other).
 	var payload string
 	err = tx.QueryRow(ctx, `
 		SELECT payload::text FROM inbox

@@ -107,6 +107,38 @@ one worker.
   - treat `!inserted && !found` as an update -> chain or CHECK failure.
 - Smoke with a hot config: `-workers 4 -customers 2 -max-invoices <cap>` (check the generator's limit), with dup and
   reorder.
+- 10b implementation note (2026-11-27; implementer Opus, review r1 Opus):
+  - Tests are in cmd/worker/concurrency_db_test.go and use the real `processOne` path. Contention is enforced and
+    asserted: an `AfterGrant` rendezvous pairs two same-customer applies (>= 10 pairs, :488), and a
+    `pg_stat_activity` sampler must see a `Lock` wait on a customers statement (:501).
+  - Mutations (each run with -count=20 by the implementer, 20/20; the reviewer re-ran (a) 10/10 and (b) 5/5; restored,
+    cmp-identical):
+    - (a) addCredits reads the balance unlocked, then writes before+credits: fails the hot test at :515 (lost update)
+      and :574 (chain break), and ChainIdOrder at :723.
+    - (b) `FOR UPDATE` in addCredits (implementer: -count=20 per test, hot test 20/20 and ChainIdOrder 20/20 in
+      separate runs, after the deadlines were added; a first package-wide -count=20 run hung, which led to the
+      deadlines): fails the hot test at :481 (deadlock delta 44-68 per run; each run stops at the
+      30 s worker deadline) and ChainIdOrder at :698 (the held apply's 5 s lock deadline). Also fails the existing
+      TestDBCustomerLockAllowsConcurrentGrant.
+    - (c) without the `last_event_created` guard: fails the hot test at :526 (an old event wins), plus 4 sequential
+      stale/outbox/replay tests.
+    - (d) `!inserted && !found` treated as an update: fails InsertRace at :612. It is caught by the change_log
+      Recorder's Go check ("update ... needs both images"), not the DB CHECK. The retry heals the data, so the test
+      catches the wrong error classification. Also fails internal/app apply_test.go:32 and :37.
+  - Beyond the plan: an exported `sim.CheckChangeLogPrefixes`. The DB tests must name their events evt_dbtest_ (the
+    Truncate guard), so the per-seed CheckChangeLog cannot be used. Empty prefixes are refused.
+  - Deadlines so a broken build fails instead of hanging: 30 s for the hot test's workers, 5 s for ChainIdOrder's held
+    apply. Under mutation (b) the first versions hung, because a Go-channel wait is invisible to Postgres' deadlock
+    detector.
+  - The hot test claims its subscription events far apart (newest first, oldest last) so mutation (c) fails
+    deterministically. It therefore checks the guard inside a concurrent run, not subscription lock contention, and
+    the insert race occurs only in its dedicated test.
+  - The decision record is docs/decisions/0009-concurrent-workers-lock-order.md. 10e's planned
+    `0009-horizontal-workers.md` becomes "10e extends 0009 (or adds 0010)".
+  - Hot smoke by the lead (scratchpad, not evidence): crash seeds 1-3 `-workers 4 -customers 2 -max-invoices 20 -dup
+    0.2 -reorder 10` gave `RESULT target=relayguard seeds=3 failing_seeds=0 violations=0 restarts=20 hard_kills=6
+    workers=4`, with no deadlock lines in the worker logs; rerun after the r1 fixes: `RESULT target=relayguard
+    seeds=3 failing_seeds=0 violations=0 restarts=24 hard_kills=9 workers=4`.
 
 ### 10c: load generator (implementer sonnet; reviewer Opus)
 - `cmd/loadgen drain|rate`, `scripts/hw-info.ps1` (hardware capture), and `dev.ps1 loadgen`.
