@@ -709,6 +709,12 @@ main level with origin. This Status edit is committed with 7a (step 7's first co
   cite ci.yml:146/:163; job times from gh --json jobs; lead mutation "output not saved") applied by the lead, no r2.
   ROADMAP FP-d ticked. FP-d docs committed and pushed (user OK). NEXT: build demo binaries on the clean tree (FP-f),
   then FP-e (README), FP-f, FP-g, one commit each, ask before each commit/push; GIF needs its own OK (Q6).
+  FP-d docs = 034e484. Demo binaries built from clean 034e484 (all 6 vcs.modified=false), copies in scratchpad of
+  session 3251a6a9-..., fpf_bin/ (use these for FP-f; bin/ may get rebuilt). FP-e README drafted (sonnet; only
+  partial dry runs: dev.ps1 list, migrate-status, chaos/admin/loadgen help, scratchpad fpe_*.txt), review r1 (Opus)
+  CHANGES REQUIRED (1 blocking: naive quick-start ran naive AND -supervise naive on 8080; 7 should-fix: Stripe listen
+  before receiver, run counts, -lease flag diff, citations, effect_* caveat, L2 qualifiers, "out of scope"; nits)
+  -> all applied by the lead; r2 APPROVED (nit applied). Mermaid render on github.com still to check after push.
 - Model policy ADOPTED by the user 2026-11-14 (see Token discipline, Agent models). Conserve tokens wherever possible.
 - Incident (2026-11-13): the experiment-runner ran `taskkill /IM python.exe` to kill a stray interactive python it
   started (it said it was the only python.exe). Told the user. Brief runners: never kill by image name.

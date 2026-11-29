@@ -99,5 +99,6 @@ Each phase is done only when its acceptance criteria are met AND the evidence is
     - [x] FP-b: chaos checker reports effect_key_mismatch (5f33c62 + test fix 56623e3; CI run 46306233704 green)
     - [x] FP-c: action SHA pins checked 2026-11-29, all current, no bump (0007)
     - [x] FP-d: checker red proof in CI (run 46304251715, caught 1 of 1); docs/final-polish-results.md
+    - [x] FP-e: README rework (problem, Mermaid architecture, cited results table, limitations)
 - README: problem, architecture diagram, quick start, results table with links, limitations, demo GIF.
 - 2-minute demo script. Resume bullets using ONLY measured numbers.
