@@ -87,7 +87,7 @@ Each phase is done only when its acceptance criteria are met AND the evidence is
   - [x] 10a: chaos -workers N -relays M (N supervisors, disjoint fault seeds)
   - [x] 10b: concurrency proofs (hot-customer DB test, insert race, chain id order, lock-order argument)
   - [x] 10c: Go load generator (open-loop) + hardware capture
-  - [ ] 10d: CI step R4 (-workers 3) + red proof ci-red/10d-lostupdate
+  - [x] 10d: CI step R4 (-workers 3) + red proof ci-red/10d-lostupdate
   - [ ] 10e: evidence C1-C4, L1/L2, results doc, decision 0009, README, interview notes
 
 ## Final polish

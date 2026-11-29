@@ -535,6 +535,33 @@ main level with origin. This Status edit is committed with 7a (step 7's first co
   restarts=58 hard_kills=25 workers=3` (21 s); with mutation (a) R4 `failing_seeds=4 violations=18` and
   `failing_seeds=5 violations=15`, R1 `RESULT target=relayguard seeds=3 failing_seeds=0 violations=0 restarts=34
   hard_kills=3`. apply.go restored (cmp). test 17 pkgs ok.
+  10d COMMITTED a535f24 and PUSHED (pre-approved). Handoff (2026-11-28, session 19): CI for a535f24 NOT yet watched.
+  Uncommitted: only this Status edit (goes with the next commit). No agents or project processes running; receiver
+  stopped; dev DB reset. EXACT NEXT STEP: (1) watch CI for a535f24 (`gh run list --commit <full sha>`), record R4
+  RESULT line + job times here; tick ROADMAP 10d. (2) Red proof (push + delete PRE-APPROVED): branch
+  ci-red/10d-lostupdate from a535f24, apply mutation with `python <scratchpad of session 258d5e0d-...>\mutate_10d.py`
+  (full path C:\Users\adabs\AppData\Local\Temp\claude\bae3b7b563753f5f\258d5e0d-e6bb-441b-b4fc-967918502f02\scratchpad\mutate_10d.py),
+  commit, push; expect test job red (TestDBConcurrentWorkersHotCustomer) and R4 red, R1-R3 green; if R4 green, up to
+  3 attempts via `gh run rerun <id>`, record EVERY attempt ("R4 caught it in X of Y attempts"); save logs to the
+  scratchpad; delete branch local + origin; return to main. (3) 10e per docs/phase10-plan.md "### 10e" (experiment-
+  runner sonnet from a clean tree, laptop on AC; brief: tasklist worker.exe empty before each run, stop loadgen with
+  Ctrl+C never /F, call bin\loadgen.exe directly, record `go version -m bin\loadgen.exe bin\worker.exe` + how the
+  receiver was started, a loadgen run that exits non-zero is not evidence; 0009 exists -> extend it or add 0010).
+  Then results review, interview notes, commit + push 10e (pre-approved).
+  2026-11-28 (session 20): CI for a535f24 run 46204268639 success (test 00:00:27Z->00:01:27Z, 170 top-level TestDB*
+  PASS, 0 FAIL/SKIP; chaos 00:00:25Z->00:02:44Z): R1 `RESULT target=relayguard seeds=3 failing_seeds=0 violations=0
+  restarts=32 hard_kills=2`, R2 `RESULT target=relayguard seeds=1 failing_seeds=0 violations=0 restarts=27
+  hard_kills=2`, R3 `RESULT target=relayguard seeds=2 failing_seeds=0 violations=0 restarts=41 hard_kills=22
+  outbox_rows=163 raw_deliveries=205 effects=163 duplicates_absorbed=42 relay_restarts=39 relay_kills=9`, R4 `RESULT
+  target=relayguard seeds=8 failing_seeds=0 violations=0 restarts=71 hard_kills=30 workers=3`, N1 `RESULT
+  target=naive seeds=3 failing_seeds=3 violations=61 restarts=37 hard_kills=2`, all GATE PASS. Red proof
+  ci-red/10d-lostupdate f8e2868 (mutate_10d.py, 10b mutation (a)) run 46205004870 failure, both jobs, R4 caught it in
+  1 of 1 attempts (no rerun): R1/R2/R3 GATE PASS, R4 `RESULT target=relayguard seeds=8 failing_seeds=4
+  violations=15 restarts=53 hard_kills=15 workers=3` (seeds 3/5/6/7 violations 3/3/6/3; kinds not printed, R4 runs
+  without -v) + `GATE FAIL (clean): chaos exit code was 1, expected 0`; N1 not run. Test job: FAIL cmd/worker only
+  (TestDBConcurrentWorkersHotCustomer, TestDBChainIdOrderMatchesCommitOrder). Logs: scratchpad of session
+  79ee671a-..., run_46204268639.log / run_46205004870.log (not evidence). Branch DELETED local + origin
+  (pre-approved). ROADMAP 10d ticked. Uncommitted (goes with 10e). EXACT NEXT STEP: 10e (step (3) above).
   Next: Phase 10 (needs planner + user approval) or the larger Final polish items above (need a plan/user OK).
 - Model policy ADOPTED by the user 2026-11-14 (see Token discipline, Agent models). Conserve tokens wherever possible.
 - Incident (2026-11-13): the experiment-runner ran `taskkill /IM python.exe` to kill a stray interactive python it
