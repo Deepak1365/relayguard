@@ -210,11 +210,13 @@ func TestDBCheckOutboxSinkSide(t *testing.T) {
 		t.Fatalf("measures after a resend %+v, want 4 effects, 5 raw, 1 absorbed", m)
 	}
 
-	// Same message under a fresh key.
+	// Same message under a fresh key: a second effect for the (event, kind),
+	// and the key does not parse to the body's event and kind (FP-b).
 	deliver(t, s, "rg:random:1", msgs[1][1])
 	snap = s.Snapshot()
 	_, v = outboxCheck(t, pool, "os", &snap, true)
-	wantViolations(t, v, "effect_duplicate "+evID("os", "inv")+"/receipt_email")
+	wantViolations(t, v, "effect_duplicate "+evID("os", "inv")+"/receipt_email",
+		"effect_key_mismatch key rg:random:1")
 }
 
 // Undo must leave the outbox alone: a real admin.Undo between two snapshots

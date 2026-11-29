@@ -676,6 +676,11 @@ main level with origin. This Status edit is committed with 7a (step 7's first co
   /verify: test 17 pkgs ok, build ok; chaos not rerun (user OK: implementer's R1/R3 smokes on the same code, only
   comments + 1 test case changed since). FP-b section of docs/final-polish-results.md filled (FPB_CI_PLACEHOLDER
   left for the FP-b CI run); results doc + 0007 stay uncommitted for the FP-d docs commit.
+  FP-b COMMITTED 5f33c62 and PUSHED. CI run 46305762411 FAILURE (test job only; chaos green): TestDBCheckOutboxSinkSide
+  (outbox_check_db_test.go:217) expected only effect_duplicate for a fresh key rg:random:1, now also
+  effect_key_mismatch (correct new behaviour; the lead skipped db-test because no DB test file changed, but the DB
+  test calls judgeEffects via CheckOutbox). LESSON: run db-test whenever code a DB test calls changes. Fix: expected
+  list updated; db-test 170 TestDB* PASS 0 FAIL 0 SKIP. Log: scratchpad of session 47ee0189-..., run_46305762411.log.
 - Model policy ADOPTED by the user 2026-11-14 (see Token discipline, Agent models). Conserve tokens wherever possible.
 - Incident (2026-11-13): the experiment-runner ran `taskkill /IM python.exe` to kill a stray interactive python it
   started (it said it was the only python.exe). Told the user. Brief runners: never kill by image name.
