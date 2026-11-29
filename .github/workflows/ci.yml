@@ -163,6 +163,16 @@ jobs:
           ./bin/chaos -target relayguard -seeds 1-2 -outbox -supervise bin/worker -supervise-relay bin/relay -dup 0.2 -reorder 10 -crash-rate 0.1 -kill-interval 2s -relay-crash-rate 0.05 -relay-kill-interval 5s -lease 1s -sink-lost-ack-rate 0.1 -sink-fail-rate 0.1 -v -out ci-out/relayguard-outbox.md 2>&1 | tee ci-out/relayguard-outbox.log
           code=${PIPESTATUS[0]}
           bash scripts/ci-chaos-gate.sh clean 2 "$code" ci-out/relayguard-outbox.log
+      # Three worker processes on one database (R1's flags plus -workers 3). Hot
+      # config (2 customers, up to 20 invoices each) and 8 seeds: in local runs a
+      # missing row lock in addCredits was caught in about 3 of 10 hot seed-runs
+      # (1 of 3 plain runs), so 8 seeds make a catch likely; ~25 s locally.
+      - name: R4 multi-worker crash run (RelayGuard, 3 workers, must be clean)
+        run: |
+          set +e
+          ./bin/chaos -target relayguard -seeds 1-8 -dup 0.2 -reorder 10 -supervise bin/worker -crash-rate 0.1 -kill-interval 2s -lease 1s -workers 3 -customers 2 -max-invoices 20 -out ci-out/relayguard-workers.md 2>&1 | tee ci-out/relayguard-workers.log
+          code=${PIPESTATUS[0]}
+          bash scripts/ci-chaos-gate.sh clean 8 "$code" ci-out/relayguard-workers.log
       # Both receivers use port 8080, so the RelayGuard one must be gone first.
       - name: Stop RelayGuard receiver
         run: |
@@ -193,6 +203,7 @@ jobs:
           path: |
             ci-out/
             bin/supervised.log
+            bin/supervised-*.log
             bin/relay-supervised.log
           if-no-files-found: ignore
           retention-days: 14

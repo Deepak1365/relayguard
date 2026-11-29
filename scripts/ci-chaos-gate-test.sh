@@ -45,6 +45,7 @@ expect fail "duplicate violations= field (last would win)" clean 3 0 "$d/dup-fie
 expect pass "clean outbox run (extra RESULT fields)"   clean 2 0 "$d/outbox-clean.txt"
 expect fail "outbox run with violations, exit 1"   clean 2 1 "$d/outbox-violations.txt"
 expect fail "outbox violations in the log even with exit 0" clean 2 0 "$d/outbox-violations.txt"
+expect pass "clean multi-worker run (workers=3 field; format guard, same path as outbox-clean)"  clean 2 0 "$d/workers-clean.txt"
 expect usage "non-numeric exit_code"                clean 3 x "$d/clean-pass.txt"
 expect usage "non-numeric expected_seeds"           clean three 0 "$d/clean-pass.txt"
 expect usage "expected_seeds 0"                     clean 0 0 "$d/clean-pass.txt"

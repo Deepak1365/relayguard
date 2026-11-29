@@ -518,6 +518,23 @@ main level with origin. This Status edit is committed with 7a (step 7's first co
   test 17 pkgs ok, build ok, chaos 1-3 `RESULT target=relayguard seeds=3 failing_seeds=0 violations=0 restarts=36
   hard_kills=4`, db-test 170 TestDB* PASS 0 FAIL 0 SKIP (scratchpad, not evidence); receiver stopped, reset-data done.
   10e brief: a loadgen run that exits non-zero is not evidence.
+  10c COMMITTED 1371fff and PUSHED (user OK). CI run 46195224109 success (test 22:09:37Z->22:10:36Z, 170 top-level
+  TestDB* PASS, 0 SKIP; chaos ->22:11:34Z): R1 `RESULT target=relayguard seeds=3 failing_seeds=0 violations=0
+  restarts=34 hard_kills=1`, R2 `RESULT target=relayguard seeds=1 failing_seeds=0 violations=0 restarts=27
+  hard_kills=2`, R3 `RESULT target=relayguard seeds=2 failing_seeds=0 violations=0 restarts=39 hard_kills=21
+  outbox_rows=161 raw_deliveries=202 effects=161 duplicates_absorbed=41 relay_restarts=37 relay_kills=8`, N1 `RESULT
+  target=naive seeds=3 failing_seeds=3 violations=60 restarts=35 hard_kills=1`, all GATE PASS (log: scratchpad of
+  session 258d5e0d-..., run_46195224109.log, not evidence). This line is uncommitted (goes with 10d).
+  USER (2026-11-28): do 10d and 10e in one pass; PRE-APPROVED: commit+push 10d, push ci-red/10d-lostupdate and delete
+  it after, commit+push 10e (reviews etc. unchanged).
+  10d (session 19): IMPLEMENTED (sonnet): ci.yml R4 (R1 flags + -workers 3 -customers 2 -max-invoices 20), upload
+  bin/supervised-*.log, SYNTHETIC workers-clean.txt + self-test case (24/24). Review r1 (Opus) APPROVED; should-fixes
+  done by the lead: R4 seeds 1-8 / gate clean 8 (plan deviation, note in the plan); red proof uses 10b mutation (a)
+  (unlocked read, write before+credits), not the lock-only mutation; up to 3 attempts via `gh run rerun`, all recorded.
+  Local (scratchpad, not evidence): R4 clean `RESULT target=relayguard seeds=8 failing_seeds=0 violations=0
+  restarts=58 hard_kills=25 workers=3` (21 s); with mutation (a) R4 `failing_seeds=4 violations=18` and
+  `failing_seeds=5 violations=15`, R1 `RESULT target=relayguard seeds=3 failing_seeds=0 violations=0 restarts=34
+  hard_kills=3`. apply.go restored (cmp). test 17 pkgs ok.
   Next: Phase 10 (needs planner + user approval) or the larger Final polish items above (need a plan/user OK).
 - Model policy ADOPTED by the user 2026-11-14 (see Token discipline, Agent models). Conserve tokens wherever possible.
 - Incident (2026-11-13): the experiment-runner ran `taskkill /IM python.exe` to kill a stray interactive python it

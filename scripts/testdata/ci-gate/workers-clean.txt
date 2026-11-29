@@ -1,0 +1,5 @@
+SYNTHETIC test data for scripts/ci-chaos-gate-test.sh, not a real run
+target=relayguard seeds=1-2 customers=2 dup=0.20 reorder=10 poison=0 crash-rate=0.10 kill-interval=2s supervise="bin/worker" workers=3
+---
+RESULT target=relayguard seeds=2 failing_seeds=0 violations=0 restarts=15 hard_kills=3 workers=3
+wrote ci-out/relayguard-workers.md

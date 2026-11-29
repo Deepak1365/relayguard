@@ -161,6 +161,27 @@ one worker.
 - From the 10a review: CI uploads only bin/supervised.log and bin/relay-supervised.log; R4 must also upload
   bin/supervised-*.log.
 
+**10d implementation note (2026-11-28).** R4 uses the hot-customer config (Q6): `-target relayguard -seeds 1-8 -dup 0.2
+-reorder 10 -supervise bin/worker -crash-rate 0.1 -kill-interval 2s -lease 1s -workers 3 -customers 2 -max-invoices 20`,
+gate `clean 8`. Deviation from the plan (seeds 1-2), from the review: the smokes below suggest roughly 0.3 catches per
+seed (3 of 10 hot seed-runs; a small sample, and the CI runner has fewer cores), i.e. about 51% for 2 seeds and about
+94% for 8, for about 25 s more locally. Local smoke for the Q6 choice, NOT evidence (dev machine, scratchpad 10d/): mutation = remove `FOR NO KEY UPDATE` from the
+before-image read in addCredits (internal/app/apply.go), then rebuild bin/worker.exe. Note the UPDATE itself is still
+atomic (`credit_balance + $1`), so the race shows as a stale before image in change_log, caught by the changelog_*
+checks. Plain config (same flags without -customers/-max-invoices), 3 runs: `violations=2 failing_seeds=1`, then two
+runs with `violations=0` (caught 1 of 3). Hot config, 5 runs: `violations=2 failing_seeds=1` three times,
+`violations=0` twice (caught 3 of 5). Single worker R1 flags, seeds 1-3, same mutation: `RESULT target=relayguard
+seeds=3 failing_seeds=0 violations=0 restarts=33 hard_kills=3` (green, as expected). Neither config catches it every
+time; hot was chosen as the better of the two. The file was restored (cmp identical) and the binaries rebuilt. The
+gate self-test has a SYNTHETIC `workers=3` case (scripts/testdata/ci-gate/workers-clean.txt), a format guard only (the
+gate reads fields by name, so it takes the same path as the outbox-clean case).
+Red proof (decided before pushing, from the review): ci-red/10d-lostupdate uses 10b mutation (a) (addCredits reads the
+balance unlocked, then writes before+credits: a real lost update), not the lock-only mutation above, because (a) has a
+recorded 20/20 failure of TestDBConcurrentWorkersHotCustomer, the deterministic proof; the lock-only mutation keeps
+the UPDATE atomic, so only the change_log chain check could catch it there, untested. Chaos is supporting evidence:
+up to 3 attempts of the same run via `gh run rerun`, every attempt recorded with its R4 RESULT line, reported as "R4
+caught it in X of Y attempts" (no extra commits to fish for a red run).
+
 ### 10e: evidence and docs (experiment-runner sonnet, reviewer Opus, interview-coach sonnet)
 All from a clean tree, with the receiver running and no DB tests during runs.
 - C1: crash `-workers 4` seeds 1-20.
