@@ -92,7 +92,7 @@ Each phase is done only when its acceptance criteria are met AND the evidence is
   - [x] 10e: evidence C1-C4, L1/L2, results doc, decision 0010 (0009 was taken by 10b), README, interview notes
 
 ## Final polish
-- Status: PLAN PROPOSED 2026-11-29, awaiting user approval: docs/final-polish-plan.md (steps FP-a to FP-g; adds the
+- Status: IN PROGRESS. Plan APPROVED 2026-11-29 (all defaults): docs/final-polish-plan.md (steps FP-a to FP-g; adds the
   deferred items: gate requires outbox/workers fields, key/body mismatch rule, CI SHA pin bump, CI red proof for
   TestDBCheckStateRules; undo compensation proposed OUT).
 - README: problem, architecture diagram, quick start, results table with links, limitations, demo GIF.

@@ -162,7 +162,8 @@ jobs:
           set +e
           ./bin/chaos -target relayguard -seeds 1-2 -outbox -supervise bin/worker -supervise-relay bin/relay -dup 0.2 -reorder 10 -crash-rate 0.1 -kill-interval 2s -relay-crash-rate 0.05 -relay-kill-interval 5s -lease 1s -sink-lost-ack-rate 0.1 -sink-fail-rate 0.1 -v -out ci-out/relayguard-outbox.md 2>&1 | tee ci-out/relayguard-outbox.log
           code=${PIPESTATUS[0]}
-          bash scripts/ci-chaos-gate.sh clean 2 "$code" ci-out/relayguard-outbox.log
+          # The outbox fields are required so a run that silently lost -outbox cannot pass.
+          bash scripts/ci-chaos-gate.sh clean 2 "$code" ci-out/relayguard-outbox.log outbox_rows raw_deliveries effects duplicates_absorbed relay_restarts
       # Three worker processes on one database (R1's flags plus -workers 3). Hot
       # config (2 customers, up to 20 invoices each) and 8 seeds: in local runs a
       # missing row lock in addCredits was caught in about 3 of 10 hot seed-runs
@@ -172,7 +173,8 @@ jobs:
           set +e
           ./bin/chaos -target relayguard -seeds 1-8 -dup 0.2 -reorder 10 -supervise bin/worker -crash-rate 0.1 -kill-interval 2s -lease 1s -workers 3 -customers 2 -max-invoices 20 -out ci-out/relayguard-workers.md 2>&1 | tee ci-out/relayguard-workers.log
           code=${PIPESTATUS[0]}
-          bash scripts/ci-chaos-gate.sh clean 8 "$code" ci-out/relayguard-workers.log
+          # workers=3 is required so a run that fell back to one worker cannot pass.
+          bash scripts/ci-chaos-gate.sh clean 8 "$code" ci-out/relayguard-workers.log workers=3
       # Both receivers use port 8080, so the RelayGuard one must be gone first.
       - name: Stop RelayGuard receiver
         run: |

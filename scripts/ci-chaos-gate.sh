@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 # CI gate for chaos runs. Usage:
-#   bash scripts/ci-chaos-gate.sh <clean|violations> <expected_seeds> <exit_code> <log>
+#   bash scripts/ci-chaos-gate.sh <clean|violations> <expected_seeds> <exit_code> <log> [required...]
+#
+# Each optional [required] argument names a RESULT field the line must carry:
+#   name        the field must appear exactly once with a numeric value
+#               (e.g. outbox_rows: proves the run really had the outbox on).
+#   name=value  the field must appear exactly once and equal value (numeric),
+#               e.g. workers=3: proves the run really used three workers.
+# Without them, a run that silently dropped -outbox or -workers would still
+# pass, because extra fields are ignored.
 #
 # Why a gate script and not just the chaos exit code: chaos exits 1 both for
 # "violations found" and for log.Fatal (bad flag, missing secret, DB down), so
@@ -16,11 +24,12 @@
 # Reads only the given log file (chaos console output), never CI's own log.
 set -euo pipefail
 
-if [ "$#" -ne 4 ]; then
-  echo "usage: $0 <clean|violations> <expected_seeds> <exit_code> <log>" >&2
+if [ "$#" -lt 4 ]; then
+  echo "usage: $0 <clean|violations> <expected_seeds> <exit_code> <log> [name|name=value ...]" >&2
   exit 2
 fi
 mode=$1 expected=$2 code=$3 log=$4
+shift 4
 
 fail() { echo "GATE FAIL ($mode): $*"; exit 1; }
 
@@ -32,6 +41,18 @@ esac
 case "$expected" in ''|*[!0-9]*) echo "expected_seeds must be a number, got '$expected'" >&2; exit 2 ;; esac
 [ "$expected" -ge 1 ] || { echo "expected_seeds must be >= 1, got '$expected'" >&2; exit 2; }
 case "$code" in ''|*[!0-9]*) echo "exit_code must be a number, got '$code'" >&2; exit 2 ;; esac
+# Validate required-field arguments before reading the log (malformed = usage error).
+for req in "$@"; do
+  rname=${req%%=*}
+  case "$rname" in ''|*[!a-z0-9_]*)
+    echo "required field must be name or name=value with name in [a-z0-9_], got '$req'" >&2; exit 2 ;;
+  esac
+  if [ "$rname" != "$req" ]; then
+    case "${req#*=}" in ''|*[!0-9]*)
+      echo "required value must be a number, got '$req'" >&2; exit 2 ;;
+    esac
+  fi
+done
 [ -f "$log" ] || fail "log file $log not found"
 
 want_code=0
@@ -65,6 +86,26 @@ isnum "$seeds" || fail "RESULT line has no numeric seeds= field: $lines"
 isnum "$failing" || fail "RESULT line has no numeric failing_seeds= field: $lines"
 isnum "$violations_n" || fail "RESULT line has no numeric violations= field: $lines"
 [ "$seeds" -eq "$expected" ] || fail "seeds=$seeds, expected $expected (a run that skipped seeds proves less)"
+
+# Required fields: each exactly once (same duplicate rule as above), numeric,
+# and equal to the wanted value when one was given.
+checked=""
+for req in "$@"; do
+  rname=${req%%=*}
+  n=0 val=""
+  for field in "${fields[@]}"; do
+    case "$field" in "$rname"=*) n=$((n + 1)); val=${field#"$rname"=} ;; esac
+  done
+  [ "$n" -ge 1 ] || fail "required field $rname= missing: $lines"
+  [ "$n" -eq 1 ] || fail "duplicate $rname= field: $lines"
+  isnum "$val" || fail "required field $rname= is not numeric ('$val'): $lines"
+  if [ "$rname" != "$req" ]; then
+    want=${req#*=}
+    [ "$val" -eq "$want" ] || fail "$rname=$val, expected $want"
+  fi
+  checked="$checked $rname=$val"
+done
+[ -z "$checked" ] || echo "required fields ok:$checked"
 
 if [ "$mode" = clean ]; then
   [ "$failing" -eq 0 ] || fail "failing_seeds=$failing, expected 0"

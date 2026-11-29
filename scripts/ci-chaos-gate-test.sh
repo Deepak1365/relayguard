@@ -46,6 +46,25 @@ expect pass "clean outbox run (extra RESULT fields)"   clean 2 0 "$d/outbox-clea
 expect fail "outbox run with violations, exit 1"   clean 2 1 "$d/outbox-violations.txt"
 expect fail "outbox violations in the log even with exit 0" clean 2 0 "$d/outbox-violations.txt"
 expect pass "clean multi-worker run (workers=3 field; format guard, same path as outbox-clean)"  clean 2 0 "$d/workers-clean.txt"
+# Required RESULT fields (optional args after <log>): R3 and R4 call the gate this way.
+outbox_req="outbox_rows raw_deliveries effects duplicates_absorbed relay_restarts"
+# shellcheck disable=SC2086 # word splitting of $outbox_req is intended
+expect pass "outbox run with all required outbox fields" clean 2 0 "$d/outbox-clean.txt" $outbox_req
+# shellcheck disable=SC2086
+expect fail "required outbox field missing (relay_restarts)" clean 2 0 "$d/outbox-missing-field.txt" $outbox_req
+# shellcheck disable=SC2086
+expect fail "required field duplicated (duplicates_absorbed)" clean 2 0 "$d/outbox-dup-field.txt" $outbox_req
+# shellcheck disable=SC2086
+expect fail "required field non-numeric (effects=n/a)" clean 2 0 "$d/outbox-nonnumeric.txt" $outbox_req
+expect fail "plain run lacks the outbox fields"      clean 3 0 "$d/clean-pass.txt" outbox_rows
+expect pass "workers=3 required and present"         clean 2 0 "$d/workers-clean.txt" workers=3
+expect fail "workers=2 when workers=3 required"      clean 2 0 "$d/workers-two.txt" workers=3
+expect fail "workers=3 required, field absent"       clean 2 0 "$d/outbox-clean.txt" workers=3
+expect usage "required arg with empty name"          clean 2 0 "$d/workers-clean.txt" =3
+expect usage "required arg with empty value"         clean 2 0 "$d/workers-clean.txt" workers=
+expect usage "required arg with non-numeric value"   clean 2 0 "$d/workers-clean.txt" workers=three
+expect usage "required arg with bad name"            clean 2 0 "$d/workers-clean.txt" Workers-3
+expect usage "required arg with two '=' (workers=3=4)" clean 2 0 "$d/workers-clean.txt" workers=3=4
 expect usage "non-numeric exit_code"                clean 3 x "$d/clean-pass.txt"
 expect usage "non-numeric expected_seeds"           clean three 0 "$d/clean-pass.txt"
 expect usage "expected_seeds 0"                     clean 0 0 "$d/clean-pass.txt"

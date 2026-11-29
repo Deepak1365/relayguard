@@ -603,9 +603,23 @@ main level with origin. This Status edit is committed with 7a (step 7's first co
   (goes with the next commit).
 - Final polish (2026-11-29, session 21): plan by planner (Opus) saved as docs/final-polish-plan.md, PROPOSED, NOT yet
   approved (Q1-Q9 open; Q1 needs explicit confirmation: new kind effect_key_mismatch vs the Phase 9 wording
-  "under effect_conflict"). Plan + ROADMAP status committed and pushed at the user's request. EXACT NEXT STEP: user
-  approves or changes Q1-Q9, then FP-a (gate requires scale fields).
-  Next: Phase 10 (needs planner + user approval) or the larger Final polish items above (need a plan/user OK).
+  "under effect_conflict"). Plan + ROADMAP status committed 08f6a33 and pushed at the user's request.
+  Handoff (2026-11-29, session 21): USER APPROVED the plan with ALL DEFAULTS Q1-Q9 (Q1 = new kind
+  effect_key_mismatch, NOT effect_conflict; Q3 undo compensation OUT; Q5 GIF tools scratchpad only; Q6 one GIF
+  < 3 MB, ask before committing it; Q7 resume bullets in interview-notes; Q9 FP-d push/delete still needs OK at the
+  time). Recorded in docs/final-polish-plan.md Status + ROADMAP (UNCOMMITTED, go with the FP-a commit, as does this
+  Status edit). CI for 08f6a33 not watched (docs only). Nothing of FP-a started. No agents or project processes
+  running; dev DB reset. EXACT NEXT STEP: FP-a per docs/final-polish-plan.md "### FP-a" (lead or implementer sonnet:
+  scripts/ci-chaos-gate.sh optional `name` / `name=value` args, ci.yml R3/R4 calls, SYNTHETIC canned logs +
+  self-test cases, 2 mutations), light Opus review, /verify (no .go change: chaos may be skipped), commit + push
+  (user OK), watch CI.
+  2026-11-29 (session 22): FP-a DONE by the lead: gate optional args `name` (exactly once, numeric) / `name=value`
+  (also equal), malformed -> exit 2; R3 requires outbox_rows raw_deliveries effects duplicates_absorbed
+  relay_restarts, R4 workers=3; 4 SYNTHETIC canned logs, self-test 37/37 (was 23). Mutations: required loop
+  iterates nothing -> 6 BAD incl. missing field; `true ||` value compare -> BAD workers=2; restored (cmp). Review
+  (Opus) APPROVED, nits 1-2 applied, nit 3 (also require relay_kills) skipped (plan lists 5 fields). /verify: test
+  17 pkgs ok, build ok; chaos skipped (no .go change since a535f24). Self-test output: scratchpad of session
+  4b353ed3-..., fpa_selftest.txt (for FP-d's final-polish-results.md). Committed with the user's OK.
 - Model policy ADOPTED by the user 2026-11-14 (see Token discipline, Agent models). Conserve tokens wherever possible.
 - Incident (2026-11-13): the experiment-runner ran `taskkill /IM python.exe` to kill a stray interactive python it
   started (it said it was the only python.exe). Told the user. Brief runners: never kill by image name.

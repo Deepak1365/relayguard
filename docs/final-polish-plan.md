@@ -1,6 +1,6 @@
 # Final polish plan: honest README, demo, resume bullets, and the deferred checker/CI fixes
 
-Status: PROPOSED 2026-11-29, awaiting user approval (Q1-Q9 below). Planner: Opus (read-only). Steps FP-a to FP-g,
+Status: APPROVED 2026-11-29 (all defaults Q1-Q9; Q1 = new kind `effect_key_mismatch`, confirmed by the user). Planner: Opus (read-only). Steps FP-a to FP-g,
 one commit each; checkpoint B before each commit and each push.
 
 Goal: a portfolio reviewer with about two minutes sees the problem, the design and the measured proof, with every
