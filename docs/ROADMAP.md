@@ -92,7 +92,7 @@ Each phase is done only when its acceptance criteria are met AND the evidence is
   - [x] 10e: evidence C1-C4, L1/L2, results doc, decision 0010 (0009 was taken by 10b), README, interview notes
 
 ## Final polish
-- Status: IN PROGRESS. Plan APPROVED 2026-11-29 (all defaults): docs/final-polish-plan.md (steps FP-a to FP-g; adds the
+- Status: DONE 2026-11-29. Plan APPROVED 2026-11-29 (all defaults): docs/final-polish-plan.md (steps FP-a to FP-g; adds the
   deferred items: gate requires outbox/workers fields, key/body mismatch rule, CI SHA pin bump, CI red proof for
   TestDBCheckStateRules; undo compensation proposed OUT).
     - [x] FP-a: chaos gate requires R3 outbox fields and R4 workers=3 (a98b8ed; CI run 46303391770 green)
@@ -101,6 +101,7 @@ Each phase is done only when its acceptance criteria are met AND the evidence is
     - [x] FP-d: checker red proof in CI (run 46304251715, caught 1 of 1); docs/final-polish-results.md
     - [x] FP-e: README rework (problem, Mermaid architecture, cited results table, limitations)
     - [x] FP-f: docs/demo-script.md (4 beats, cited RESULT lines; timings estimated, not rehearsed) + docs/img/demo.gif
-      (illustration, not evidence)
+      (illustration, not evidence) (81029a8)
+    - [x] FP-g: resume bullets + "Final polish" section in docs/interview-notes.md
 - README: problem, architecture diagram, quick start, results table with links, limitations, demo GIF.
 - 2-minute demo script. Resume bullets using ONLY measured numbers.

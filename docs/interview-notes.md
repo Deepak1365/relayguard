@@ -905,7 +905,8 @@ R3 `seeds=2 failing_seeds=0 violations=0 ... duplicates_absorbed=42`; red proof 
 - Synthetic in-process sink: no real network, TLS, provider behaviour or key TTL.
 - O1 used lighter relay faults than the worker (0.05 / 5s versus 0.1 / 2s).
 - A key/body mismatch at the sink is attributed by the body's event_id/kind and not flagged separately
-  (user decision, plan 9c note; candidate under `effect_conflict`).
+  (user decision, plan 9c note; candidate under `effect_conflict`); since Final polish FP-b flagged as
+  `effect_key_mismatch`, see "Final polish" below.
 - The subscription-notice expectation comes from the system's own inbox status (circular), cross-checked
   against the model only for each subscription's last event; weaker than the welcome/receipt checks.
 - A row can be dead although the sink holds the effect (lost ack on the final attempt); the checker
@@ -914,7 +915,7 @@ R3 `seeds=2 failing_seeds=0 violations=0 ... duplicates_absorbed=42`; red proof 
   against the send timeout (0008).
 - N9 does not separate `-dup` redeliveries from crashes as the source of duplicates (results "Limitations").
 - CI R3's gate does not require outbox fields in the RESULT line, so dropping `-outbox` would go unnoticed
-  (plan 9e note, open nit).
+  (plan 9e note, open nit); since Final polish FP-a the gate requires them, see "Final polish" below.
 
 ### "Tell me about a bug you found"
 
@@ -930,8 +931,9 @@ error. The lesson I took away is that I tested the fence and not the second guar
 ### What I'd do next
 
 - Compensation for undo (a follow-up message), which the plan defers (plan Q3).
-- Flag a key/body mismatch at the sink under `effect_conflict` (plan 9c note).
-- Make R3's gate require the outbox fields (plan 9e note).
+- ~~Flag a key/body mismatch at the sink under `effect_conflict`~~ Done in Final polish FP-b as its own kind
+  `effect_key_mismatch` (docs/final-polish-results.md, "FP-b").
+- ~~Make R3's gate require the outbox fields~~ Done in Final polish FP-a (docs/final-polish-results.md, "FP-a").
 - A "relay without key" arm, so the key's effect is isolated, and a sink with key expiry to test the TTL
   question (author's reasoning; neither exists today).
 - Several relays against `SKIP LOCKED` (plan question list: Phase 10; not yet in docs/ROADMAP.md). Phase 10 ran
@@ -1186,3 +1188,132 @@ lesson is to prove a test can fail the way you claim, and that a timeout is part
   change).
 - Run undo or admin actions under concurrent load (Q8 left it out of scope).
 - Repeat the CI red proof to get a rate rather than one run (author's reasoning; not planned).
+
+## Resume bullets
+
+Every number below is copied from a committed results doc; the citation after each bullet is `file:line` of the
+line that holds it. All runs are seeded, synthetic property runs on one laptop (hardware: `docs/phase10-results.md:17`,
+Intel i7-12700H, 15.7 GiB RAM at `:18`, Postgres in Docker Desktop at `:39`), not production traffic. Comparisons between
+the baseline and RelayGuard are not like-for-like (the caveat is inside each bullet that makes one).
+
+- Built a crash-safe webhook processor in Go and Postgres (inbox table, leased claims, fenced transactional apply)
+  and a chaos harness that kills and restarts workers mid-transaction. In one 20-seed run with crashes,
+  duplicates and reordering, the deliberately naive baseline failed 20 of 20 seeds with 402 invariant violations;
+  RelayGuard had 0 violations over the same 20 seeds (257 restarts, 36 hard kills). Caveat: RelayGuard runs also
+  carry extra `changelog_*` checks the baseline does not, so the 402 versus 0 is not a like-for-like count of the
+  same checker. [`docs/phase6-results.md:294` (naive 402), `:99` (RelayGuard 0, 257, 36), `:311-315` (caveat)]
+- Added a transactional outbox, a relay and an idempotent sink. In a 20-seed crash run, 1526 outbox rows produced
+  1526 effects with 0 violations, while the sink absorbed 266 duplicate deliveries (1792 raw deliveries). The
+  keyless naive sender over the same 20 seeds had 780 violations, 255 of them `effect_duplicate`. Caveats: the
+  sink is a synthetic in-process one that always honours the idempotency key; RelayGuard is held to extra
+  `changelog_*`, `outbox_*` and stricter `effect_*` checks, so 780 versus 0 is not like-for-like; each run is one
+  sample of a timed fault schedule. [`docs/phase9-results.md:71` (O1), `:138` (N9 RESULT), `:145` (255
+  effect_duplicate, my sums of the per-seed values), `:40` and `:42-44` (caveats)]
+- Ran the chaos harness against 4 concurrent worker processes: 20 seeds with crashes, 0 violations, 370 restarts,
+  127 hard kills. Caveat: the crash and kill rates apply to each supervised process, so hard-kill counts are not
+  comparable across worker counts, and the run is one sample of a timed fault schedule, not proof of no bugs.
+  [`docs/phase10-results.md:110` (C1), `:78-79` and `:81` (caveats)]
+- Wrote a load generator in Go (open-loop rate mode plus a drain mode) and measured drain throughput on one laptop: median 196.47 events/s with
+  1 worker and 633.26 with 8 (3 samples per row, 2000 events each). The speedup is sub-linear (3.223x), and I did
+  not determine what limits it. Caveats: the samples are noisy (N=4 ranged from 493.98 to 661.66) and the numbers
+  describe this machine only. [`docs/phase10-results.md:217` (N=1), `:220` (N=8 and 3.223), `:219` (N=4 range),
+  `:176` (2000 events), `:223-225` (noisy, sub-linear, cause not investigated), `:17` (hardware)]
+- Built a GitHub Actions CI that runs the DB tests and short chaos smokes, and showed with deliberate mutations
+  that it goes red: an
+  app mutation made the RelayGuard crash gate fail with `failing_seeds=3 violations=144`; a lost-update mutation
+  made the 3-worker gate fail with `failing_seeds=4 violations=15` and two `cmd/worker` tests fail; a no-op
+  checker mutation was caught by `TestDBCheckStateRules` (a test added after an earlier red proof showed that
+  no test caught it) and by the naive control's `GATE FAIL`. Each red proof is one run ("1 of 1"), not a
+  detection rate. [`docs/phase8-results.md:48` (144), `:49` (no-op, test job green then), `docs/phase10-results.md:327`
+  and `:331-333` (lost update, 1 of 1), `docs/final-polish-results.md:199-200` and `:235-236` (no-op caught now)]
+
+## Final polish: closing the deferred items
+
+Sources: `docs/final-polish-plan.md` ("plan"), `docs/final-polish-results.md` ("results"),
+`docs/decisions/0007-ci.md`, `docs/decisions/0008-transactional-outbox.md` ("0008"), `docs/phase9-plan.md`, and
+the code in `internal/sim/outbox_check.go` and `scripts/ci-chaos-gate.sh`. Statements marked "author's
+reasoning" are mine and were not tested. Nothing in this phase is a measured experiment (results `:7`); CI runs are
+a regression signal, not evidence.
+
+### 30-second version
+
+"After the main phases I closed the gaps I had written down as deferred. The chaos checker did not compare an
+idempotency key with the message body it carried, so I added a separate violation kind for it, showed with a
+local mutation that it fires, and found in CI that one of my own DB tests needed updating. The CI gate used to
+parse only the violation counts, so a run that silently dropped `-outbox` or ran one worker would still pass;
+now it requires those fields. I re-ran a red proof I had only argued by reading: with the checker made a
+no-op, `TestDBCheckStateRules` now fails in CI, and so does the naive control. I checked that the action pins
+were already current. I left undo compensation out on purpose and say so. There is also a demo script and a
+GIF, which are an illustration, not evidence."
+
+### Likely questions
+
+**Why a new violation kind, `effect_key_mismatch`, instead of reporting under `effect_conflict`?**
+"`effect_conflict` already means the sink saw the same key with two different bodies. A key that does not match
+its own body is a different fault. Rules that report the same kind can mask each other, so the checker gives
+each rule its own kind (`internal/sim/outbox_check.go:17-19`, `:52-57`). My Phase 9 note had said the flag would go under
+`effect_conflict` (`docs/phase9-plan.md:196-198`); in the Final polish plan I made it a question and the user
+confirmed the new kind (plan `:135-136`, `:3`). Before the rule, the bug showed up only indirectly, as
+`effect_duplicate` and `effect_missing` (results `:94-95`). With it, the same mutation reports
+`effect_key_mismatch=104` next to `effect_duplicate=15` and `effect_missing=80` for seed 1 (results `:119`)."
+
+**Why is the check in the checker and not the sink?**
+"The plan keeps the sink answering 200, because a real provider does not know our key format, and it rejected
+having the sink answer 422 (plan `:48`). So the checker is where the check lives (results `:93-94`). Keyless
+effects from the naive sender are skipped, so naive results are not affected (plan `:50-51`)."
+
+**Why does the CI gate check required fields, not just violations?**
+"Before, the gate parsed only `seeds`, `failing_seeds` and `violations`, so a run that lost `-outbox` or fell
+back to one worker still passed (results `:21-22`). Now R3 requires the outbox fields and R4 requires `workers=3`
+(results `:19-21`). I wrote self-test cases for each: a missing, duplicated or non-numeric field, and
+`workers=2` when 3 is required are all rejected (results `:48-54`). Two mutations of the gate script each failed
+the self-test as intended (results `:68-70`). It checks presence, not a floor like `duplicates_absorbed >= 1`,
+because a probabilistic floor could flake (results `:84-85`, plan `:137-138`)."
+
+**What did the red proof for the checker show?**
+"An earlier red proof, a checker that returns nothing, passed every Go test and was caught only by the naive
+control (`docs/phase8-results.md:284`, `:297-298`). I then added `TestDBCheckStateRules`. In this phase I
+re-applied the same one-line mutation on a branch and pushed it: the test job failed on that test, all 9
+subtests including the positive control, and no other package failed. R1 to R4 stayed green, which is
+expected because a silent checker looks like a correct system, and the naive control went red with
+`GATE FAIL (violations): chaos exit code was 0, expected 1` (results `:193-237`). It is one run, 1 of 1, not
+a detection rate (results `:10`, `:193-194`)."
+
+**Tell me about a bug you found.** (the FP-b CI failure)
+"I added the key/body rule, ran unit tests and chaos smokes, and pushed. CI failed on `TestDBCheckOutboxSinkSide`.
+It delivers a message under a fresh key `rg:random:1` and expected only `effect_duplicate`, but my new rule
+also reports that key, which is the designed behaviour. I had skipped the DB tests because I had not changed any
+DB test file, but that test reaches the changed code through `CheckOutbox` (results `:141-153`). I updated the
+expected list, ran the DB tests locally (170 top-level `TestDB*` pass, 0 fail, 0 skip) and CI went green
+(results `:155-157`). The lesson is to run the DB tests whenever code that a DB test calls changes, not only when
+a test file changes."
+
+**Did you bump the CI action pins?**
+"No. I checked the latest release of each (checkout v7.0.1, setup-go v7.1.0, upload-artifact v7.0.2) and they
+were already the pinned versions, so there was no commit (results `:165-178`). The procedure for the next check
+is in `docs/decisions/0007-ci.md:61-66`. Pins going stale is a known cost of having no Dependabot (0007 `:59`)."
+
+**Why is undo compensation out of scope?**
+"Undo reverts `change_log` images and leaves the outbox alone, so after an undo a customer may hold an email about
+a state that no longer exists (0008 `:83-86`). Compensation, a follow-up message, is a separate design: the plan
+lists it as out of scope because it changes the undo transaction, adds message kinds and keys, and changes the
+checker's expected set (plan `:28`, Q3 at `:139`). The plan also notes it would invalidate assumptions behind the Phase 6 and 9
+evidence (plan `:28`), so I documented the limitation instead."
+
+**Is there a demo?**
+"There is a 2-minute script, `docs/demo-script.md`, and a dashboard GIF, `docs/img/demo.gif`. The per-beat timings
+are an estimate from reading the script, not a timed rehearsal (`docs/demo-script.md:7-11`). The GIF is an
+illustration, not evidence; the evidence for the dashboard is `docs/phase7-results.md`
+(`docs/demo-script.md:149-150`)."
+
+### Tradeoffs and limitations to admit openly
+
+- Red proofs are one run each, not detection rates (results `:10`).
+- Local smokes in the FP-b section ran on a dirty tree, their exact command lines were not saved, and they are
+  not evidence (results `:107-111`, `:137-138`). The lead ran one of the five unit-test mutations (output
+  not saved); the reviewer ran two, and the implementer reported two that were not re-run (results `:100-105`).
+- The earlier results (for example the Phase 9 runs) predate the new rule; they were not re-run (plan `:146-147`).
+- Seed 1 of the local proof took 1m22.033s against 10.64s for seed 2, and that was not investigated (results `:128`).
+- The gate checks field presence and equality only; it does not require that faults actually fired (results `:84-85`).
+- Undo cannot unsend an outbox message (0008 `:83-86`).
+

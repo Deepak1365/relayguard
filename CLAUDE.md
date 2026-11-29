@@ -741,8 +741,13 @@ main level with origin. This Status edit is committed with 7a (step 7's first co
   REQUIRED (1 blocking: unsourced "7 s" walk time -> cut; timing heading, beat 4 "control job" -> step, beat 3
   attempts wording) -> applied by the lead, table recounted (257 words, 130 s). USER DECISION: keep the word-count
   timing estimate (labelled as a plan deviation). User OK'd the GIF commit (Q6) + push. ROADMAP FP-f ticked.
-  NEXT: FP-g per docs/final-polish-plan.md (interview-coach sonnet: resume bullets + Final polish section in
-  docs/interview-notes.md; reviewer Opus), commit + push (user OK).
+  FP-f COMMITTED 81029a8 and PUSHED (docs only, CI not watched).
+  FP-g (session 25): interview-coach (sonnet) appended "## Resume bullets" (5 bullets, every number cited) and
+  "## Final polish: closing the deferred items" to docs/interview-notes.md. Review (Opus) CHANGES REQUIRED (0
+  blocking; should-fix: mutation count 5 not 3, masking sentence reversed, "proved"/"re-checks the claims"
+  overclaim, Phase 9 limitations/"next" items now done -> struck/pointed to Final polish; nits: citations) -> all
+  applied by the lead (reviewer's 0007:61-67 was wrong: file ends at :66, kept :61-66). ROADMAP FP-g ticked, FINAL
+  POLISH DONE. All ROADMAP phases done.
 - Model policy ADOPTED by the user 2026-11-14 (see Token discipline, Agent models). Conserve tokens wherever possible.
 - Incident (2026-11-13): the experiment-runner ran `taskkill /IM python.exe` to kill a stray interactive python it
   started (it said it was the only python.exe). Told the user. Brief runners: never kill by image name.
