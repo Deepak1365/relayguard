@@ -100,5 +100,7 @@ Each phase is done only when its acceptance criteria are met AND the evidence is
     - [x] FP-c: action SHA pins checked 2026-11-29, all current, no bump (0007)
     - [x] FP-d: checker red proof in CI (run 46304251715, caught 1 of 1); docs/final-polish-results.md
     - [x] FP-e: README rework (problem, Mermaid architecture, cited results table, limitations)
+    - [x] FP-f: docs/demo-script.md (4 beats, cited RESULT lines; timings estimated, not rehearsed) + docs/img/demo.gif
+      (illustration, not evidence)
 - README: problem, architecture diagram, quick start, results table with links, limitations, demo GIF.
 - 2-minute demo script. Resume bullets using ONLY measured numbers.

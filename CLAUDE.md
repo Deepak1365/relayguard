@@ -714,7 +714,35 @@ main level with origin. This Status edit is committed with 7a (step 7's first co
   partial dry runs: dev.ps1 list, migrate-status, chaos/admin/loadgen help, scratchpad fpe_*.txt), review r1 (Opus)
   CHANGES REQUIRED (1 blocking: naive quick-start ran naive AND -supervise naive on 8080; 7 should-fix: Stripe listen
   before receiver, run counts, -lease flag diff, citations, effect_* caveat, L2 qualifiers, "out of scope"; nits)
-  -> all applied by the lead; r2 APPROVED (nit applied). Mermaid render on github.com still to check after push.
+  -> all applied by the lead; r2 APPROVED (nit applied). FP-e COMMITTED 7db4b40 and PUSHED (user OK; docs only, CI
+  not watched). USER CONFIRMED (screenshot) the Mermaid diagram renders on github.com.
+  Handoff (2026-11-29, session 24): FP-f NOT started (user OK to start it). Found: the Phase 7 click-through script
+  (clickthrough.mjs) no longer exists in any scratchpad (cleared): FP-f must write its CDP driver fresh. Available:
+  node v24.22.3, Edge at "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe". Clean demo binaries (034e484,
+  vcs.modified=false; worker-phase4.exe in that folder is NOT from this build, ignore it):
+  C:\Users\adabs\AppData\Local\Temp\claude\bae3b7b563753f5f\3251a6a9-0015-4867-a7d4-48570964cbc5\scratchpad\fpf_bin\
+  (bin/ still identical to them unless rebuilt). The user's own msedge.exe / msedgewebview2.exe processes run: never
+  kill Edge by image name; stop only headless children by PID matched on the edgeprof command line.
+  Uncommitted: only this Status edit (goes with the FP-f commit). No agents or project processes running; dev DB as
+  left by db-test (reset-data before the FP-f data run).
+  EXACT NEXT STEP: FP-f per docs/final-polish-plan.md "### FP-f" (experiment-runner sonnet, tight brief): docs/demo-
+  script.md (4 beats, recorded RESULT lines cited from committed docs, timings from one rehearsal); GIF: reset-data,
+  receiver in background, chaos poison run (-seeds 1 -poison 2, -supervise <fpf_bin>\worker.exe) for data, stop
+  receiver, <fpf_bin>\admin.exe serve (127.0.0.1:8090) in background, headless Edge + node CDP script in the
+  scratchpad, 12-20 Page.captureScreenshot frames (dead list -> event -> preview -> replay -> undo conflict), stdlib-
+  only Go encoder in the scratchpad (image/gif, FloydSteinberg onto palette.Plan9) -> docs/img/demo.gif < 3 MB,
+  caption with date, commit, data source, "illustration, not evidence"; browser only, never a terminal; stop every
+  process by PID; reset-data after. Then light Opus review, ASK the user before committing the GIF (Q6), commit +
+  push FP-f (user OK). Then FP-g (interview-coach sonnet: resume bullets + Final polish section; reviewer Opus).
+  2026-11-29 (session 25): FP-f DONE (experiment-runner sonnet): docs/demo-script.md + docs/img/demo.gif (12 frames,
+  1,678,367 bytes, 1280x800) from fpf_bin 034e484 (admin/chaos/worker vcs.modified=false); data: chaos poison seed 1
+  -poison 2 `RESULT target=relayguard seeds=1 failing_seeds=0 violations=0 restarts=32 hard_kills=5` (dead=2).
+  Raw: scratchpad of session f67ba6ad-... (vcs.txt, chaos.txt, demo.mjs, frames/, enc/main.go). Review (Opus) CHANGES
+  REQUIRED (1 blocking: unsourced "7 s" walk time -> cut; timing heading, beat 4 "control job" -> step, beat 3
+  attempts wording) -> applied by the lead, table recounted (257 words, 130 s). USER DECISION: keep the word-count
+  timing estimate (labelled as a plan deviation). User OK'd the GIF commit (Q6) + push. ROADMAP FP-f ticked.
+  NEXT: FP-g per docs/final-polish-plan.md (interview-coach sonnet: resume bullets + Final polish section in
+  docs/interview-notes.md; reviewer Opus), commit + push (user OK).
 - Model policy ADOPTED by the user 2026-11-14 (see Token discipline, Agent models). Conserve tokens wherever possible.
 - Incident (2026-11-13): the experiment-runner ran `taskkill /IM python.exe` to kill a stray interactive python it
   started (it said it was the only python.exe). Told the user. Brief runners: never kill by image name.
