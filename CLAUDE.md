@@ -593,7 +593,18 @@ main level with origin. This Status edit is committed with 7a (step 7's first co
   sonnet) review CHANGES REQUIRED (2 blocking: "workers waited through Go channels" -> test's Go-channel wait; Q4
   open-loop overclaim; should-fix: CI red proof used mutation (a), R4 seed caveats, Q6 lockstep -> labelled author's
   reasoning; nits) -> all applied by the lead. ROADMAP 10e ticked, PHASE 10 DONE. Docs-only commit (no .go change
-  since a535f24): /verify not run (rule: never for docs).
+  since a535f24): /verify not run (rule: never for docs). 10e COMMITTED 2d73a20 and PUSHED (pre-approved). CI run
+  46301420679 success (test 19:32:04Z->19:32:57Z, 170 top-level TestDB* PASS, 0 FAIL/SKIP; chaos ->19:34:43Z): R1
+  `RESULT target=relayguard seeds=3 failing_seeds=0 violations=0 restarts=32 hard_kills=2`, R2 seeds=1 0 viol, R3
+  `RESULT target=relayguard seeds=2 failing_seeds=0 violations=0 restarts=44 hard_kills=25 outbox_rows=163
+  raw_deliveries=205 effects=163 duplicates_absorbed=42 relay_restarts=40 relay_kills=10`, R4 `RESULT target=relayguard
+  seeds=8 failing_seeds=0 violations=0 restarts=54 hard_kills=21 workers=3`, N1 naive violations=61, all GATE PASS (log:
+  scratchpad of session 4b4e0d0a-..., run_46301420679.log, not evidence). PHASE 10 DONE. This line is uncommitted
+  (goes with the next commit).
+- Final polish (2026-11-29, session 21): plan by planner (Opus) saved as docs/final-polish-plan.md, PROPOSED, NOT yet
+  approved (Q1-Q9 open; Q1 needs explicit confirmation: new kind effect_key_mismatch vs the Phase 9 wording
+  "under effect_conflict"). Plan + ROADMAP status committed and pushed at the user's request. EXACT NEXT STEP: user
+  approves or changes Q1-Q9, then FP-a (gate requires scale fields).
   Next: Phase 10 (needs planner + user approval) or the larger Final polish items above (need a plan/user OK).
 - Model policy ADOPTED by the user 2026-11-14 (see Token discipline, Agent models). Conserve tokens wherever possible.
 - Incident (2026-11-13): the experiment-runner ran `taskkill /IM python.exe` to kill a stray interactive python it
