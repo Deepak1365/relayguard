@@ -27,6 +27,7 @@ import (
 //     judge it by.
 //   - effect_conflict never applies: the naive sender sends no idempotency
 //     key, and a conflict is a key reused with another body.
+//   - effect_key_mismatch never applies either: it needs a key.
 //
 // Measures: Rows is 0 (no outbox), Absorbed is 0 (keyless deliveries are never
 // absorbed), so raw_deliveries == effects.

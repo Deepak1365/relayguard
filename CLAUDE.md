@@ -619,7 +619,63 @@ main level with origin. This Status edit is committed with 7a (step 7's first co
   iterates nothing -> 6 BAD incl. missing field; `true ||` value compare -> BAD workers=2; restored (cmp). Review
   (Opus) APPROVED, nits 1-2 applied, nit 3 (also require relay_kills) skipped (plan lists 5 fields). /verify: test
   17 pkgs ok, build ok; chaos skipped (no .go change since a535f24). Self-test output: scratchpad of session
-  4b353ed3-..., fpa_selftest.txt (for FP-d's final-polish-results.md). Committed with the user's OK.
+  4b353ed3-..., fpa_selftest.txt (for FP-d's final-polish-results.md). FP-a COMMITTED a98b8ed and PUSHED (user OK).
+  CI run 46303391770 success (test 19:53:24Z->19:54:20Z, 170 top-level TestDB* PASS, 0 FAIL/SKIP; chaos
+  ->19:55:36Z): gate self-test passed; R1 `RESULT target=relayguard seeds=3 failing_seeds=0 violations=0 restarts=32
+  hard_kills=1`, R2 seeds=1 0 viol, R3 `RESULT target=relayguard seeds=2 failing_seeds=0 violations=0 restarts=37
+  hard_kills=15 outbox_rows=160 raw_deliveries=200 effects=160 duplicates_absorbed=40 relay_restarts=39
+  relay_kills=7` + `required fields ok: outbox_rows=160 raw_deliveries=200 effects=160 duplicates_absorbed=40
+  relay_restarts=39`, R4 `RESULT target=relayguard seeds=8 failing_seeds=0 violations=0 restarts=63 hard_kills=29
+  workers=3` + `required fields ok: workers=3`, N1 naive violations=60, all GATE PASS (log: scratchpad of session
+  4b353ed3-..., run_46303391770.log, not evidence). This Status edit + ROADMAP FP-a tick are uncommitted (go with
+  FP-b).
+  Handoff (2026-11-29, session 22): USER said "start FP-b and finish everything that's pending": lead reads this as
+  OK to commit + push FP-b..FP-g and to push/delete the FP-d red branch (done); STILL ASK before committing the GIF
+  (Q6). FP-c DONE, no code change: all 3 pins already latest (checkout v7.0.1, setup-go v7.1.0, upload-artifact
+  v7.0.2, gh api 2026-11-29); 0007 Consequences got a "Pin check 2026-11-29" line + procedure (uncommitted).
+  FP-d red proof DONE: branch ci-red/fp-checker ba6c67e (eb06742's CheckState no-op) run 46304251715 failure, 1 of 1:
+  test job only TestDBCheckStateRules FAIL (all 9 subtests incl. positive control; 169 other TestDB* PASS); R1-R4
+  GATE PASS; N1 `RESULT target=naive seeds=3 failing_seeds=0 violations=0 restarts=37 hard_kills=2` + GATE FAIL
+  (violations). Branch + worktree deleted local and origin. Logs: scratchpad of session 4b353ed3-...
+  (run_46303391770.log, run_46304251715.log, fpd_subfails.txt, fpa_ci_selftest.txt).
+  docs/final-polish-results.md WRITTEN (FP-a, FP-c, FP-d sections, verbatim from the logs), NOT reviewed; its FP-b
+  section is the literal placeholder FPB_PLACEHOLDER.
+  FP-b: implementer (sonnet) was STARTED in the background in session 22 and may still be running or have finished
+  (its report goes to session 22 only). Brief: new kind effect_key_mismatch in internal/sim/outbox_check.go
+  judgeEffects, comments in outbox_check.go + internal/sink/sink.go, unit tests (key A/body B, unparsable, same
+  event other kind, match, keyless), 3 mutations, local 9e-style proof + R3 seeds 1-3 + R1 1-3 regression in the
+  scratchpad (fpb_* files), reset-data, no commit. CHECK FIRST: tasklist (chaos/worker/relay/receiver), ports
+  8080/8091, git status; if FP-b files exist, the lead verifies them itself (git diff, vet, gofmt, dev.ps1 test,
+  the 3 mutations, scratchpad fpb_* outputs) since the report is lost.
+  UPDATE: FP-b implementer FINISHED (report received in session 22; cmd/relay/main.go restored, tree shows only
+  outbox_check.go, outbox_check_test.go, sink.go for FP-b). Report: KindEffectKeyMismatch (outbox_check.go ~:55),
+  rule in judgeEffects ~:318-330 (non-empty key: ParseIdempotencyKey fails or (event,kind) != body attribution ->
+  one violation per key, subject `key <key>`; keyless and unattributed effects skipped); comments updated;
+  TestJudgeEffectsKeyMismatch (6 cases incl. 2 effects on one bad key -> mismatch + effect_duplicate); 4 existing
+  cases switched from junk keys to well-formed keys (reviewer: check they still test their own rule). Mutations:
+  drop Key!="" guard -> outbox_check_test.go:241 keyless_is_skipped + :191 keyless_duplicate; event-only compare ->
+  :241 same_event,_different_kind; always skip -> :241 (3 subtests). Proof (9e mutation, scratchpad fpb_proof.txt,
+  not evidence): `RESULT target=relayguard seeds=2 failing_seeds=2 violations=400 restarts=58 hard_kills=39
+  outbox_rows=160 raw_deliveries=207 effects=207 duplicates_absorbed=0 relay_restarts=52 relay_kills=18`, seed 1
+  effect_duplicate=15 effect_key_mismatch=104 effect_missing=80, seed 2 18/103/80. Regression restored build: R3
+  flags 1-3 `RESULT target=relayguard seeds=3 failing_seeds=0 violations=0 restarts=52 hard_kills=25 outbox_rows=240
+  raw_deliveries=298 effects=240 duplicates_absorbed=58 relay_restarts=54 relay_kills=8`; R1 1-3 `RESULT
+  target=relayguard seeds=3 failing_seeds=0 violations=0 restarts=32 hard_kills=3`. vet/gofmt/test/build ok; no DB
+  test changed. Receiver stopped by PID, reset-data done (it had to start Docker Desktop + dev.ps1 up).
+  NEXT for FP-b: lead skims git diff, Opus review r1, then /verify (chaos smoke above counts if build unchanged).
+  Uncommitted: CLAUDE.md, docs/ROADMAP.md (FP-a tick), docs/decisions/0007-ci.md, docs/final-polish-results.md,
+  + FP-b code. EXACT NEXT STEP: finish/verify FP-b -> Opus review -> /verify (chaos smoke) -> fill FP-b section of
+  final-polish-results.md (proof + regression labelled scratchpad smoke) -> commit FP-b (code) -> CI; then the FP-d
+  docs commit: final-polish-results.md (+ FP-b CI run), 0007, interview-notes.md :679-682,:700-701,:709 cite the
+  results doc (red proof now done), docs/phase8-results.md one appended dated pointer line after :329 note (existing
+  text unchanged); reviewer (Opus) on the results doc; then FP-e, FP-f, FP-g per the plan.
+  2026-11-29 (session 23): lead checked the FP-b diff (vet/gofmt ok; mutation event-only compare -> :241
+  same_event,_different_kind). Review r1 (Opus) APPROVED; its 2 should-fix (synthetic-input comments; new case "key
+  per attempt (9e shape)") + nits 1-2 (Items comment; outbox_naive.go rule list) applied by the lead; nit 3 (detail
+  wording) skipped. Reviewer mutations: drop per-key dedupe, skip unparsable keys, each fails a named subtest.
+  /verify: test 17 pkgs ok, build ok; chaos not rerun (user OK: implementer's R1/R3 smokes on the same code, only
+  comments + 1 test case changed since). FP-b section of docs/final-polish-results.md filled (FPB_CI_PLACEHOLDER
+  left for the FP-b CI run); results doc + 0007 stay uncommitted for the FP-d docs commit.
 - Model policy ADOPTED by the user 2026-11-14 (see Token discipline, Agent models). Conserve tokens wherever possible.
 - Incident (2026-11-13): the experiment-runner ran `taskkill /IM python.exe` to kill a stray interactive python it
   started (it said it was the only python.exe). Told the user. Brief runners: never kill by image name.

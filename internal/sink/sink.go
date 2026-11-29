@@ -230,7 +230,9 @@ func (s *Sink) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // "event_id" and "kind" are the primary source (outbox.Writer.Enqueue stamps
 // every payload with them, and a sender without keys has no other way to say
 // which event a message belongs to); the key is parsed only as the fallback
-// when the body lacks either field.
+// when the body lacks either field. The sink does not reject a key that
+// disagrees with the body (it still answers 200); the chaos checker reports
+// that as effect_key_mismatch.
 func attribute(key string, body []byte) (eventID, kind string) {
 	var fields struct {
 		EventID string `json:"event_id"`

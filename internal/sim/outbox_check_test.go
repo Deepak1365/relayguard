@@ -155,17 +155,19 @@ func TestJudgeEffectsControls(t *testing.T) {
 		// The row says sent, the (event, kind) has an effect, but not under
 		// the row's key.
 		{"sent row's key absent", func(f *outboxFacts, s *sink.Snapshot) {
-			s.Effects[1].Key = "rg:other"
+			f.rows[1].Key = "rg:row-only" // the effect keeps its well-formed key
 		}, "effect_missing e2/receipt_email", "no effect under its key"},
-		// A sender that changes the key per attempt (9e's red proof).
+		// Two effects for one (event, kind). Synthetic: a real sink keeps one
+		// effect per key; the 9e key-per-attempt shape (which also trips
+		// effect_key_mismatch) is in TestJudgeEffectsKeyMismatch.
 		{"duplicate", func(f *outboxFacts, s *sink.Snapshot) {
-			s.Effects = append(s.Effects, sink.Effect{Seq: 9, Key: "rg:random-1", EventID: "e1", Kind: outbox.KindWelcomeEmail})
+			s.Effects = append(s.Effects, sink.Effect{Seq: 9, Key: outbox.IdempotencyKey("e1", outbox.KindWelcomeEmail), EventID: "e1", Kind: outbox.KindWelcomeEmail})
 		}, "effect_duplicate e1/welcome_email", "2 distinct effects"},
 		{"keyless duplicate", func(f *outboxFacts, s *sink.Snapshot) {
 			s.Effects = append(s.Effects, sink.Effect{Seq: 9, EventID: "e1", Kind: outbox.KindWelcomeEmail})
 		}, "effect_duplicate e1/welcome_email", "none"},
 		{"unexpected: stale event", func(f *outboxFacts, s *sink.Snapshot) {
-			s.Effects = append(s.Effects, sink.Effect{Seq: 9, Key: "k", EventID: "e4", Kind: outbox.KindSubscriptionNotice})
+			s.Effects = append(s.Effects, sink.Effect{Seq: 9, Key: outbox.IdempotencyKey("e4", outbox.KindSubscriptionNotice), EventID: "e4", Kind: outbox.KindSubscriptionNotice})
 		}, "effect_unexpected e4/subscription_notice", "event is stale"},
 		{"unexpected: unattributed", func(f *outboxFacts, s *sink.Snapshot) {
 			s.Effects = append(s.Effects, sink.Effect{Seq: 9, Key: "garbage"})
@@ -176,10 +178,11 @@ func TestJudgeEffectsControls(t *testing.T) {
 				sink.Conflict{Seq: 10, Key: k, First: []byte("{}"), Got: []byte("{  }")})
 		}, "effect_conflict key " + outbox.IdempotencyKey("e1", outbox.KindWelcomeEmail), "different body"},
 		// First rule per group: two effects for a stale event are unexpected,
-		// not also duplicate.
+		// not also duplicate. Synthetic: same well-formed key twice so that only
+		// the group rules fire.
 		{"first rule wins", func(f *outboxFacts, s *sink.Snapshot) {
-			s.Effects = append(s.Effects, sink.Effect{Seq: 9, Key: "a", EventID: "e4", Kind: outbox.KindSubscriptionNotice},
-				sink.Effect{Seq: 10, Key: "b", EventID: "e4", Kind: outbox.KindSubscriptionNotice})
+			s.Effects = append(s.Effects, sink.Effect{Seq: 9, Key: outbox.IdempotencyKey("e4", outbox.KindSubscriptionNotice), EventID: "e4", Kind: outbox.KindSubscriptionNotice},
+				sink.Effect{Seq: 10, Key: outbox.IdempotencyKey("e4", outbox.KindSubscriptionNotice), EventID: "e4", Kind: outbox.KindSubscriptionNotice})
 		}, "effect_unexpected e4/subscription_notice", "2 effect(s)"},
 	}
 	for _, c := range cases {
@@ -192,6 +195,61 @@ func TestJudgeEffectsControls(t *testing.T) {
 			if !strings.Contains(got[0].Detail, c.detail) {
 				t.Errorf("detail %q, want it to contain %q", got[0].Detail, c.detail)
 			}
+		})
+	}
+}
+
+// The key/body cross-check (Final polish FP-b): exact violation lists, one
+// per key. Each damaged case is also an effect for a real, expected message,
+// so no other rule fires except where stated.
+func TestJudgeEffectsKeyMismatch(t *testing.T) {
+	welcomeKey := outbox.IdempotencyKey("e1", outbox.KindWelcomeEmail)
+	cases := []struct {
+		name   string
+		damage func(f *outboxFacts, s *sink.Snapshot)
+		want   []string
+	}{
+		{"match is clean", func(f *outboxFacts, s *sink.Snapshot) {}, nil},
+		{"keyless is skipped", func(f *outboxFacts, s *sink.Snapshot) {
+			s.Effects[0].Key = ""
+			f.rows[0].Status = "pending" // the sent-row rule would look for the key
+		}, nil},
+		{"key names another event", func(f *outboxFacts, s *sink.Snapshot) {
+			s.Effects[0].Key = outbox.IdempotencyKey("e2", outbox.KindWelcomeEmail)
+			f.rows[0].Key = s.Effects[0].Key
+		}, []string{"effect_key_mismatch key " + outbox.IdempotencyKey("e2", outbox.KindWelcomeEmail)}},
+		{"same event, different kind", func(f *outboxFacts, s *sink.Snapshot) {
+			s.Effects[0].Key = outbox.IdempotencyKey("e1", outbox.KindReceiptEmail)
+			f.rows[0].Key = s.Effects[0].Key
+		}, []string{"effect_key_mismatch key " + outbox.IdempotencyKey("e1", outbox.KindReceiptEmail)}},
+		{"unparsable key", func(f *outboxFacts, s *sink.Snapshot) {
+			s.Effects[0].Key = welcomeKey + ":1700000000" // the 9e red proof's shape
+			f.rows[0].Key = s.Effects[0].Key
+		}, []string{"effect_key_mismatch key " + welcomeKey + ":1700000000"}},
+		{"key per attempt (9e shape)", func(f *outboxFacts, s *sink.Snapshot) {
+			s.Effects = append(s.Effects, sink.Effect{Seq: 9, Key: welcomeKey + ":1700000001", EventID: "e1", Kind: outbox.KindWelcomeEmail})
+		}, []string{
+			"effect_duplicate e1/welcome_email",
+			"effect_key_mismatch key " + welcomeKey + ":1700000001",
+		}},
+		// Synthetic: a real sink holds one effect per key; this pins the
+		// per-key dedupe.
+		{"one violation per key", func(f *outboxFacts, s *sink.Snapshot) {
+			bad := outbox.IdempotencyKey("e2", outbox.KindWelcomeEmail)
+			s.Effects[0].Key = bad
+			f.rows[0].Key = bad
+			s.Effects = append(s.Effects, sink.Effect{Seq: 9, Key: bad, EventID: "e1", Kind: outbox.KindWelcomeEmail})
+		}, []string{
+			"effect_duplicate e1/welcome_email",
+			"effect_key_mismatch key " + outbox.IdempotencyKey("e2", outbox.KindWelcomeEmail),
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := cannedFacts()
+			s := cannedSnap(f)
+			c.damage(&f, &s)
+			wantViolations(t, judgeEffects(expectOutbox(cannedHistory()), f, s), c.want...)
 		})
 	}
 }

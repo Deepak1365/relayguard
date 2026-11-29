@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Deepak1365/relayguard/internal/outbox"
 	"github.com/Deepak1365/relayguard/internal/sink"
 )
 
@@ -50,6 +51,10 @@ const (
 	KindEffectUnexpected = "effect_unexpected"
 	// KindEffectConflict: the sink saw the same key with a different body.
 	KindEffectConflict = "effect_conflict"
+	// KindEffectKeyMismatch: an effect arrived under a key that does not parse
+	// to the (event, kind) its body names. Its own kind, not effect_conflict
+	// (same key, different body), so the two rules cannot mask each other.
+	KindEffectKeyMismatch = "effect_key_mismatch"
 )
 
 // KindUndoOutboxChanged: the undo phase (-undo-all) changed outbox rows or
@@ -289,18 +294,24 @@ func measure(facts outboxFacts, snap *sink.Snapshot) OutboxMeasures {
 // Items: each (event, kind) group of effects (unexpected first, then
 // duplicate), each expected message (missing), each sent row (missing under
 // its key, unless its message was already reported missing), each conflicting
-// key (conflict). One violation per item.
+// key (conflict), each key that disagrees with its body (key_mismatch,
+// reported while scanning effects). One violation per item.
 //
-// Effects are attributed by the body's event_id/kind (sink.attribute); the
-// key is not cross-checked against the body. A sender that changed the key
-// between retries therefore shows here as effect_duplicate (two keys, two
-// effects, one (event, kind)), and a sent row whose stored key never reached
-// the sink as effect_missing.
+// Effects are attributed by the body's event_id/kind (sink.attribute), and
+// every keyed effect is also cross-checked: the key must parse to the same
+// (event, kind). A sender that changed the key between retries therefore
+// shows as effect_duplicate (two keys, two effects, one (event, kind)), a
+// sent row whose stored key never reached the sink as effect_missing, and
+// the malformed key itself as effect_key_mismatch. The sink still answers 200
+// for such a delivery (a real provider does not know our key format); only
+// this checker judges it. Keyless effects (the naive sender) are skipped, and
+// so are unattributable ones, which are already effect_unexpected.
 func judgeEffects(exp outboxExpectation, facts outboxFacts, snap sink.Snapshot) []Violation {
 	var v []Violation
 	groups := map[outboxFact][]sink.Effect{}
 	var order []outboxFact
 	keys := map[string]bool{}
+	mismatched := map[string]bool{}
 	for _, e := range snap.Effects {
 		if e.Key != "" {
 			keys[e.Key] = true
@@ -309,6 +320,13 @@ func judgeEffects(exp outboxExpectation, facts outboxFacts, snap sink.Snapshot) 
 			v = append(v, Violation{KindEffectUnexpected, fmt.Sprintf("sink-effect-%d", e.Seq),
 				"effect cannot be attributed to an event and kind (key " + quoteKey(e.Key) + ")"})
 			continue
+		}
+		if e.Key != "" && !mismatched[e.Key] {
+			if kev, kk, ok := outbox.ParseIdempotencyKey(e.Key); !ok || kev != e.EventID || kk != e.Kind {
+				mismatched[e.Key] = true
+				v = append(v, Violation{KindEffectKeyMismatch, "key " + e.Key,
+					fmt.Sprintf("effect #%d: body names %s/%s, key does not parse to the same event and kind", e.Seq, e.EventID, e.Kind)})
+			}
 		}
 		f := outboxFact{e.EventID, e.Kind}
 		if _, seen := groups[f]; !seen {

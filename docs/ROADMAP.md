@@ -95,5 +95,8 @@ Each phase is done only when its acceptance criteria are met AND the evidence is
 - Status: IN PROGRESS. Plan APPROVED 2026-11-29 (all defaults): docs/final-polish-plan.md (steps FP-a to FP-g; adds the
   deferred items: gate requires outbox/workers fields, key/body mismatch rule, CI SHA pin bump, CI red proof for
   TestDBCheckStateRules; undo compensation proposed OUT).
+    - [x] FP-a: chaos gate requires R3 outbox fields and R4 workers=3 (a98b8ed; CI run 46303391770 green)
+    - [x] FP-c: action SHA pins checked 2026-11-29, all current, no bump (0007)
+    - [ ] FP-d: red proof run done (46304251715, caught 1 of 1); docs commit pending
 - README: problem, architecture diagram, quick start, results table with links, limitations, demo GIF.
 - 2-minute demo script. Resume bullets using ONLY measured numbers.
