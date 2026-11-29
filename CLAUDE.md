@@ -561,7 +561,39 @@ main level with origin. This Status edit is committed with 7a (step 7's first co
   without -v) + `GATE FAIL (clean): chaos exit code was 1, expected 0`; N1 not run. Test job: FAIL cmd/worker only
   (TestDBConcurrentWorkersHotCustomer, TestDBChainIdOrderMatchesCommitOrder). Logs: scratchpad of session
   79ee671a-..., run_46204268639.log / run_46205004870.log (not evidence). Branch DELETED local + origin
-  (pre-approved). ROADMAP 10d ticked. Uncommitted (goes with 10e). EXACT NEXT STEP: 10e (step (3) above).
+  (pre-approved). ROADMAP 10d ticked. Committed 15b5157 and pushed (user OK).
+  Handoff (2026-11-28, session 20): 10e IN PROGRESS, all UNCOMMITTED. Evidence run (experiment-runner sonnet) from clean
+  15b5157 (loadgen/worker/relay/chaos vcs.modified=false; receiver via `dev.ps1 receiver` = go run), all runs exit 0,
+  no reruns: C1 crash -workers 4 seeds 1-20 `RESULT target=relayguard seeds=20 failing_seeds=0 violations=0
+  restarts=370 hard_kills=127 workers=4`; C2 hot -workers 4 1-10 0 viol; C3 poison 1-5 -workers 4 vs 1 0 viol (seed
+  times 9.416-9.661 s vs 10.921-12.686 s, observed only); C4 outbox -relays 2 1-5 0 viol (seed 2 29.004 s, not
+  investigated); R1/R2 0 viol. L1 drain k=2000 medians (computed) N=1 196.47, 2 384.85, 4 508.42, 8 633.26 ev/s,
+  conn_peak <= 10, deadlocks 0. L2 rates 254 (50%) sustainable 3/3; 407 (80%) backlog GREW in 2 of 3 (cause not
+  investigated; post-send drain ~300/s). Files: docs/phase10-results.md, results/phase10-{chaos-workers4-crash,
+  chaos-hot-workers4,chaos-poison-workers4,chaos-poison-workers1,chaos-relays2,regression-r1,regression-r2,l1-drain,
+  l2-rate,hardware,chaos-stdout}.md (chaos-stdout added by the lead after r1). Raw: scratchpad of session
+  79ee671a-... (C*.txt/.meta, L1_*, L2_*, vcs.txt, hw.txt, receiver.log, run_46204268639.log, run_46205004870.log).
+  Results review r1 (Opus) CHANGES REQUIRED (B1 Q2 floor claim; S1-S4; nits) -> all applied by the lead; r2 APPROVED.
+  Open r2 nit: phase10-results.md ~:267 duplicates :271 -> cut :267 to "...to 2981 at the end of the measured window."
+  DRAFTED, NOT reviewed (implementer sonnet): docs/decisions/0010-horizontal-workers-and-load.md (plan name 0009 taken),
+  README.md "Scaling and load (Phase 10)" section, status line 1-10, Layout. Its uncited claims for the reviewer:
+  10d red-proof outcome not in any repo file (0010 says so) -> FIRST add a "CI (10d)" section to phase10-results.md
+  citing the two CI logs above (R4 green run 46204268639; red proof run 46205004870, R4 caught it 1/1, test job FAIL
+  cmd/worker 2 tests), then let 0010 cite it; R4 seed rationale and 5000 offset guard paraphrased from the plan (check
+  internal/sim/supervise.go); "loadgen workers fault injection off, refuses non-empty inbox" from CLAUDE.md/dev.ps1
+  help only (check internal/loadgen); README "needs build, receiver, empty inbox" from dev.ps1 help.
+  EXACT NEXT STEP: r2 nit + CI (10d) section (lead) -> reviewer (Opus) on 0010 + README (+ the new CI section) ->
+  interview-coach Phase 10 section -> reviewer -> tick ROADMAP 10e + Phase 10 DONE -> /verify (no .go change since
+  a535f24: chaos may be skipped) -> commit + push 10e (pre-approved) -> watch CI. No agents or project processes
+  running; dev DB reset.
+  2026-11-29 (session 21): r2 nit cut; "CI (10d)" section added to phase10-results.md (lines checked verbatim against
+  both CI logs and `git show f8e2868`). Review (Opus) of 0010 + README + CI section CHANGES REQUIRED (1 blocking: 0010
+  stale "outcome not recorded"; should-fix: hw-info "every run" overclaim, README CI paragraph lacked R4, "L1 4-worker
+  median"; nits) -> all applied by the lead with the reviewer's wording. Interview notes Phase 10 (interview-coach
+  sonnet) review CHANGES REQUIRED (2 blocking: "workers waited through Go channels" -> test's Go-channel wait; Q4
+  open-loop overclaim; should-fix: CI red proof used mutation (a), R4 seed caveats, Q6 lockstep -> labelled author's
+  reasoning; nits) -> all applied by the lead. ROADMAP 10e ticked, PHASE 10 DONE. Docs-only commit (no .go change
+  since a535f24): /verify not run (rule: never for docs).
   Next: Phase 10 (needs planner + user approval) or the larger Final polish items above (need a plan/user OK).
 - Model policy ADOPTED by the user 2026-11-14 (see Token discipline, Agent models). Conserve tokens wherever possible.
 - Incident (2026-11-13): the experiment-runner ran `taskkill /IM python.exe` to kill a stray interactive python it

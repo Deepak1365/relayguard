@@ -83,12 +83,13 @@ Each phase is done only when its acceptance criteria are met AND the evidence is
 
 ## Phase 10 (stretch): scaling and load
 - Multiple workers (SKIP LOCKED), per-entity ordering under concurrency, throughput and p50/p99 latency with k6 or a Go load generator on stated hardware.
-- Status: IN PROGRESS. Approved plan: docs/phase10-plan.md (2026-11-27, Q1-Q9 defaults; steps 10a-10e, one commit each).
+- Status: DONE (docs/phase10-results.md, docs/decisions/0010-horizontal-workers-and-load.md). Approved plan:
+  docs/phase10-plan.md (2026-11-27, Q1-Q9 defaults; steps 10a-10e, one commit each).
   - [x] 10a: chaos -workers N -relays M (N supervisors, disjoint fault seeds)
   - [x] 10b: concurrency proofs (hot-customer DB test, insert race, chain id order, lock-order argument)
   - [x] 10c: Go load generator (open-loop) + hardware capture
   - [x] 10d: CI step R4 (-workers 3) + red proof ci-red/10d-lostupdate
-  - [ ] 10e: evidence C1-C4, L1/L2, results doc, decision 0009, README, interview notes
+  - [x] 10e: evidence C1-C4, L1/L2, results doc, decision 0010 (0009 was taken by 10b), README, interview notes
 
 ## Final polish
 - README: problem, architecture diagram, quick start, results table with links, limitations, demo GIF.

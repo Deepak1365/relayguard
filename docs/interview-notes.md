@@ -930,4 +930,255 @@ error. The lesson I took away is that I tested the fence and not the second guar
 - Make R3's gate require the outbox fields (plan 9e note).
 - A "relay without key" arm, so the key's effect is isolated, and a sink with key expiry to test the TTL
   question (author's reasoning; neither exists today).
-- Several relays against `SKIP LOCKED` (plan question list: Phase 10; not yet in docs/ROADMAP.md).
+- Several relays against `SKIP LOCKED` (plan question list: Phase 10; not yet in docs/ROADMAP.md). Phase 10 ran
+  this once, in the harness only (C4, below).
+
+## Phase 10: horizontal workers, concurrency proofs and open-loop load
+
+Sources: `docs/phase10-results.md` ("results" below; local runs on a clean tree, commit `15b5157`, 2026-11-28
+local, plus the "CI (10d)" section), `results/phase10-*.md`, `docs/phase10-plan.md` ("plan", including the 10a,
+10b and 10d notes and the approved Q1-Q9), `docs/decisions/0009-concurrent-workers-lock-order.md` ("0009"),
+`docs/decisions/0010-horizontal-workers-and-load.md` ("0010"), and the code: `internal/sim/supervise.go`,
+`cmd/worker/concurrency_db_test.go`, `internal/loadgen/openloop.go`, `.github/workflows/ci.yml`. Every run number
+below is copied from the results doc. Statements marked "author's reasoning" are mine and were not tested.
+All data is synthetic seeded history, on one laptop (AC power, Postgres in Docker Desktop); nothing here
+describes other hardware.
+
+### 30-second version
+
+"Through Phase 9 every proof ran with one worker. Phase 10 asks two questions: is every effect still applied once
+with several worker processes under crashes, and how fast does it go. I did not add per-customer queues. The
+workers share one database and rely on row locks taken in a fixed order, which I wrote down as a decision
+record and pinned with a barrier test that forces two workers into the same customer at the same time. The chaos
+harness now runs N worker and M relay processes with disjoint fault seeds. With 4 workers over 20 seeds with
+crashes: 0 violations, 370 restarts, 127 hard kills. For load I wrote an open-loop generator in Go, so a slow
+server cannot hide queueing delay by slowing the sender. Drain throughput on this laptop went from a median of
+196.47 events/s with 1 worker to 633.26 with 8: it rises, but sub-linearly, and I did not measure what limits it.
+One result surprised me: at 407 events/s, 80% of the 4-worker drain median, the backlog grew in 2 of 3 runs. I
+report it and list what I did not test. Caveats: synthetic data, one laptop, a few samples per row, naive is not
+in the load numbers, and the latency I report excludes the time inside the apply transaction."
+
+### What was built (short walkthrough)
+
+- 10a: `cmd/chaos -workers N -relays M` (default 1, at most 8 each; `MaxSupervisors`, `internal/sim/supervise.go`)
+  supervises N worker and M relay processes. The RESULT line gains `workers=`/`relays=` only above 1, so the
+  single-process gates stay valid (plan 10a; 0010 Decision).
+- 10b: no production change. Three DB tests in `cmd/worker/concurrency_db_test.go` and the lock-order argument
+  in 0009 (also a comment at `app.Apply`).
+- 10c: `cmd/loadgen` with `drain` (L1) and `rate` (L2) modes, `scripts/hw-info.ps1`, open-loop and percentile
+  unit tests (`internal/loadgen/loadgen_test.go`).
+- 10d: CI step R4, three workers on a hot-customer history, seeds 1-8, gated clean, plus a red proof.
+- 10e: the evidence run and docs (results, 0010).
+
+### Evidence (from `docs/phase10-results.md`; synthetic data, one laptop, small samples)
+
+| Run | Seeds | failing_seeds | violations | restarts / hard_kills |
+|---|---|---|---|---|
+| C1 crash, 4 workers | 1-20 | 0 | 0 | 370 / 127 |
+| C2 hot customer (2 customers, up to 20 invoices), 4 workers | 1-10 | 0 | 0 | 104 / 57 |
+| C3a poison 2, 4 workers | 1-5 | 0 | 0 | 228 / 83 |
+| C3b poison 2, 1 worker | 1-5 | 0 | 0 | 146 / 19 |
+| C4 outbox, 2 relays | 1-5 | 0 | 0 | 79 / 25 (relay 80 / 18) |
+
+(results "Summary: chaos runs"). C4 also had `outbox_rows=390 raw_deliveries=468 effects=390
+duplicates_absorbed=78`.
+
+L1 drain, K=2000, 3 repeats per N (results "L1"; medians and speedups are computed in the results doc):
+
+| N | events_per_sec runs 1, 2, 3 | median | speedup vs N=1 | conn_peak |
+|---|---|---|---|---|
+| 1 | 215.74, 196.47, 168.18 | 196.47 | 1.000 | 3 |
+| 2 | 384.85, 387.64, 334.92 | 384.85 | 1.959 | 4 |
+| 4 | 493.98, 508.42, 661.66 | 508.42 | 2.588 | 6 |
+| 8 | 642.42, 633.26, 567.63 | 633.26 | 3.223 | 10 |
+
+All 12 runs: processed=2000, dead=0, `deadlocks_before=0`, `deadlocks_after=0`.
+
+L2 open-loop, 4 workers, 10 s warm-up, 60 s measured (results "L2"). Rates are derived from the L1 N=4 median:
+254 (50%) and 407 (80%).
+
+| Rate | backlog_end, repeats 1 / 2 / 3 | db p99 (ms), repeats 1 / 2 / 3 |
+|---|---|---|
+| 254 | 72 / 41 / 1 | 411.768 / 409.023 / 150.329 |
+| 407 | 2981 / 5 / 4083 | 10044.637 / 352.183 / 14520.874 |
+
+Client ack latency stayed at 1.293 to 1.822 ms p50 and 2.560 to 5.311 ms p99 in all six runs.
+
+CI (results "CI (10d)", logs of two Actions runs, not evidence by the clean-tree rule): main `a535f24`, run
+46204268639, R4 `RESULT target=relayguard seeds=8 failing_seeds=0 violations=0 restarts=71 hard_kills=30
+workers=3`. Red proof branch `ci-red/10d-lostupdate`, commit `f8e2868`, run 46205004870: R4
+`failing_seeds=4 violations=15`, R1 to R3 passed, and the test job failed `TestDBConcurrentWorkersHotCustomer`
+and `TestDBChainIdOrderMatchesCommitOrder`. R4 caught it in 1 of 1 attempts; that is one run, not a detection rate.
+
+Caveats that travel with these numbers (results "What these runs are, and are not", L1, L2):
+
+- Synthetic seeded history, one laptop, 3 samples per L1/L2 row. "On this machine" only.
+- Naive is not in any load number (Q5).
+- Kill and crash rates are per process (Q3): `-workers 4` means about four times the total faults of one worker.
+- Latency (`db_*`) is `processed_at - received_at`; both default to `now()`, the transaction START time, so it
+  excludes the apply time inside the processing transaction (Q7). L1's end time is `max(processed_at)`, so the
+  last transaction's apply time is also excluded.
+- relayguard runs carry extra `changelog_*` checks (C4 also `outbox_*`/`effect_*`).
+- Each chaos run is one sample of a wall-clock-timed fault schedule; a pass is not proof of no bugs.
+
+### Likely interview questions
+
+1. **Why not serialize per customer? What keeps the result correct without it?**
+   Per-entity queues and advisory locks were rejected in the plan: slower, and the row locks already give the
+   guarantee (plan "Design"; 0009 options 1-2). Three existing mechanisms carry it: credits commute and the
+   balance update is serialized by `addCredits`'s `FOR NO KEY UPDATE` row lock, subscriptions keep only the newest
+   event through a `last_event_created` guard, and a subscription inserted by another worker between the pre-read
+   and the upsert fails the apply with `ErrConcurrentInsert` and is retried (0009 Decision). The price, as the
+   author's reasoning in 0009, is that two invoices for one customer still commit one after the other, so
+   throughput stops scaling on hot rows. I did not measure that: L1 uses 200 customers, so it says nothing about a
+   hot-customer load (results "L1").
+
+2. **Walk me through the lock order. Why can't it deadlock, and how did you check?**
+   A worker's transaction can wait at two points: its own inbox row (`FOR NO KEY UPDATE`, taken first, holding
+   nothing yet), and then one entity row. After it holds the entity row it only inserts change_log and outbox rows
+   whose unique keys are per event, then updates its own inbox row, so it never waits again. Every chain of
+   waits therefore ends at a worker that is running, and there is no cycle (0009 "Lock-order argument"). What
+   breaks it is `FOR UPDATE` in `addCredits`: it conflicts with the other worker's `KEY SHARE` from the grant
+   insert's foreign key, and two workers paying the same customer deadlock; that is why it is
+   `FOR NO KEY UPDATE`. I state the limits: it is reasoning, the tests support it and do not prove it, it covers
+   worker-versus-worker for the four handled event types as the code stands, and admin transactions (undo, replay,
+   preview) have their own tests. A future statement that waits after the entity lock would invalidate it
+   (0009 "Scope of the argument", "Consequences").
+
+3. **Why is a DB test the deterministic proof, while the chaos run R4 is only probabilistic?**
+   `TestDBConcurrentWorkersHotCustomer` starts 8 real workers on 2 customers and uses an `AfterGrant` hook to pair
+   two same-customer applies after their grant inserts, so both hold `KEY SHARE` and neither holds the row lock:
+   the precondition of both the deadlock and the lost update. Contention is checked, not assumed: at least 10
+   rendezvous, and at least one worker seen in a `Lock` wait in `pg_stat_activity` (0009 Tests). Chaos only hits the
+   race when the wall-clock fault schedule and the worker timing happen to line up. In the plan's local smoke
+   (not evidence) a lock-only mutation was caught in 1 of 3 plain runs and 3 of 5 hot runs, which is why R4 uses the
+   hot config and seeds 1-8 instead of 1-2 (plan 10d note). The CI red proof used a different, stronger mutation, 10b mutation (a), a
+   real lost update (plan 10d note). In CI the red proof was caught in 1 of 1 attempts. I would
+   not call that a detection rate. The barrier test is what makes the claim; R4 is supporting evidence.
+
+4. **What is coordinated omission, and why open-loop?**
+   A closed loop sends the next request after the reply to the last. When the server slows down, the sender slows
+   down with it, so the long waits are never recorded. The open-loop scheduler in `internal/loadgen/openloop.go`
+   sends request i at its intended time `start + i*interval` regardless of replies, and latency is the ack time
+   minus the INTENDED time. Unit tests pin it: `TestOpenLoopSlowServerDoesNotReduceSends` and
+   `TestOpenLoopLatencyCountsFromIntendedTime`; warm-up is sent but excluded (`TestOpenLoopWarmupExcluded`). In
+   L2 the acks stayed fast (1.293 to 1.822 ms p50), so the backlog growth at 407/s was in processing, not the send
+   path; the per-second backlog sample shows it (0010 Decision; results "L2"). I cannot claim the open loop is what
+   revealed it.
+
+5. **Why do the load numbers measure on the DB clock, and what does that leave out?**
+   `processed_at - received_at` uses one clock, the DB's. But both are set by `now()`, which is the
+   transaction start time. So the interval is the wait until the worker's processing transaction starts, and it
+   excludes the apply time inside it. Making `processed_at` a `clock_timestamp()` would be a behaviour change, so
+   the plan chose to report the caveat instead (Q7). The 500 ms sleep after an empty claim (Q2, unchanged) is also a
+   latency floor when the queue is empty; I did not measure it separately and the `db_*` percentiles at 254/s may
+   include part of it (results "What these runs are, and are not").
+
+6. **Why disjoint fault seeds, and why spaced 5000 apart?**
+   Each worker process draws its crash faults from `FAULT_SEED`. If two processes shared an offset, their Nth
+   starts would get the same `FAULT_SEED` and draw the same fault sequence, so the faults would not be independent
+   (author's reasoning; the code only guarantees the streams are disjoint, `SeedSpacing` comment in
+   `internal/sim/supervise.go`). Worker i uses offset `i*5000`, relay j `50000 + j*5000`, and
+   index 0 keeps the old offsets so one-worker runs and CI are unchanged (`WorkerSeedOffset`,
+   `RelaySeedOffsetFor` in `internal/sim/supervise.go`). The plan first said 1000, and the lead changed it before
+   implementation: one supervisor lives for the whole run and Phase 9 O1 already had 343 worker restarts in 20
+   seeds, so a 1000-start guard could abort a long run. A supervisor stops at 4999 starts (`MaxStartsPerSupervisor`) and
+   chaos then fails the run, so no stream reaches the next offset (plan 10a; 0010 Decision).
+
+7. **How well does it scale?**
+   Sub-linearly on this laptop: L1 medians 196.47, 384.85, 508.42 and 633.26 events/s for N=1, 2, 4, 8, which is
+   speedups of 1.959, 2.588 and 3.223 (computed). The three samples per row are noisy: N=4 spans 493.98 to 661.66, and
+   I did not investigate the spread. I do not know what limits it. Postgres, the Docker VM and the per-event
+   transaction are untested candidates, and the loadgen and the receiver compete for the same CPUs (results
+   "L1"). I will not say "hot rows": L1 uses 200 customers with up to 3 invoices, so per-customer contention is low
+   (results "L1"; 0010 Consequences).
+
+8. **L2 at 80% of capacity failed to hold. What does that tell you?**
+   At 254/s all three runs kept a small backlog. At 407/s the backlog grew in 2 of 3 (`backlog_end` 2981 and 4083,
+   db p99 10044.637 ms and 14520.874 ms) and stayed small in the third (`backlog_end` 5). So "80% of the N=4 drain
+   median" was above what the system sustained in some runs. L1 preloads the events before the workers start; L2
+   inserts through the receiver while processing, and the L1 N=4 values themselves span 493.98 to 661.66. After
+   the last send the backlog drained at about 300/s, below every L1 N=4 value, so receiver competition alone
+   does not explain it. The cause was not investigated. Not tested: receiver or loadgen CPU competition, the Docker
+   VM, Postgres checkpointing, and inbox size (about 28.5k rows at the end of an L2 run, computed as 407/s x 70 s,
+   versus 2k in L1) and its effect on the claim query. Client ack latency stayed at 1.293 to 1.822 ms p50 even when
+   the backlog grew, so the receiver's acknowledgement path was not what slowed; the queue shows in the processing
+   wait. The lesson is to publish the run that contradicts the tidy story and list what was not ruled out.
+
+9. **Does more kill/crash rate with more workers change how to read the chaos results?**
+   Yes. The rates apply to each supervised process, so `-workers 4` gives about four times the total faults (Q3),
+   and `hard_kills` is not comparable across rows. In C3 the 4-worker poison seeds took 9.416 to 9.661 s against
+   10.921 to 12.686 s for 1 worker, one sample each, with different total kill rates. I report that as observed;
+   it is not a claim that more workers unblock poison events (results "C3").
+
+10. **Why is naive not in the load numbers?**
+    Naive applies inline, does far less work and is incorrect under faults, so a throughput comparison would
+    mislead (Q5, plan "Naive comparison"). Its correctness comparison is in the earlier phases.
+
+11. **Did running two relays need new code?**
+    No. The relay already claims with `FOR NO KEY UPDATE SKIP LOCKED` and fences its writes, so C4 is a harness
+    run only (plan Q4; 0010 option 5). With `-relays 2`, seeds 1-5: 0 violations, `effects=390` equal to
+    `outbox_rows=390`, `duplicates_absorbed=78`. Seed 2 took 29.004 s against 6.627 to 11.164 s for the other
+    four; not investigated (results "C4"). It is five seeds, one run.
+
+### Lessons and bugs worth telling
+
+- **A DB-level deadlock detector cannot see a Go-channel wait.** In the 10b mutation (b), `FOR UPDATE` in
+  `addCredits`, the first versions of the tests hung instead of failing, because part of the wait was a Go-channel
+  wait in the test, which Postgres' deadlock detector cannot see (plan 10b note). The fix was deadlines: 30 s for the hot test's workers
+  and 5 s for the held apply in `TestDBChainIdOrderMatchesCommitOrder` (plan 10b note).
+- **A mutation only counts if it fails a named test.** For 10b the four mutations each fail a
+  specific test (plan 10b note). One needed care: the hot test claims its subscription events far apart (newest
+  first, oldest last) so that removing the `last_event_created` guard fails deterministically. The side effect: it
+  tests the guard inside a concurrent run, not subscription lock contention, and the insert race has its own
+  test (0009 Tests).
+- **Choosing the CI red proof.** The plan's first idea was a lock-only mutation, but the update stays atomic
+  there, so only the change_log chain check could catch it, and that was untested. I used mutation (a), a real lost
+  update with a recorded 20/20 failure of the hot test, and recorded each attempt instead of fishing for a red run
+  (plan 10d note).
+- **R4's seed count came from a catch rate.** The plan said seeds 1-2; local smokes suggested roughly 0.3 catches per
+  seed with the weaker lock-only mutation (3 of 10 hot seed-runs, a small sample; the CI runner has fewer cores), about 51% for 2 seeds and 94% for 8, so R4 runs seeds 1-8 (plan 10d
+  note).
+- **Per-process fault rates.** Easy to miss: the totals scale with N, so I wrote it into every results table (Q3).
+- **Connection count.** The loadgen's `conn_estimate` (an upper bound) exceeds `max_connections=100` for N=4 and
+  N=8, but the measured `conn_peak` was 3, 4, 6 and 10 in L1 and 17 to 18 in L2 (results "L1", "L2"). I report the
+  measured value and keep the estimate as a warning (the loadgen prints a WARNING when the estimate exceeds
+  `max_connections`, `cmd/loadgen/main.go:222`).
+
+### Tradeoffs and limitations to admit openly
+
+- Synthetic seeded data on one laptop, 3 samples per load row; no claim about other hardware.
+- The L1 speedup is sub-linear and I did not measure what limits it.
+- L2 at 407/s grew a backlog in 2 of 3 runs, with the cause not investigated; the sustainable rate is not pinned.
+- Latency excludes the apply time inside the transaction (Q7), and may include part of the 500 ms idle poll (Q2)
+  that I did not separate.
+- `deadlocks_after` is read after a fixed 2 s wait, so a deadlock in the last moments could be missed (results
+  "What these runs are, and are not").
+- The lock-order argument is reasoning, scoped to worker-versus-worker; the tests support it and do not prove it
+  for every interleaving (0009).
+- The CI red proof is one run (1 of 1 attempts). R4 runs without `-v`, so its log does not show violation kinds
+  (results "CI (10d)").
+- Per-process fault rates make chaos totals incomparable across worker counts.
+- Not done: undo or admin actions under concurrent load (Q8), naive under load (Q5), LISTEN/NOTIFY or a shorter
+  poll (Q2) (0010 Consequences "Not done").
+
+### "Tell me about a bug you found"
+
+"I did not find a production bug in Phase 10, so this is a test bug. To show that `FOR UPDATE` in `addCredits`
+would deadlock under several workers, I mutated it and ran my new concurrency tests. They hung instead of
+failing. Part of the wait was in the test's Go code, a channel, and Postgres' deadlock detector only sees its own
+locks, so nothing was ever reported. A test that hangs on the bug it is meant to catch is a test that
+cannot fail cleanly. I added deadlines, 30 s for the hot test's workers and 5 s for the held apply in the
+commit-order test, reran the mutation 20 times per test, and each run failed at the same line (hot test :481, the
+deadlock-count check; commit-order test :698, the held apply's 5 s lock deadline). The
+lesson is to prove a test can fail the way you claim, and that a timeout is part of the test."
+
+### What I'd do next
+
+- Find what limits L1 scaling, and why L2 at 407/s was not sustainable in 2 of 3 runs, by changing one thing at a
+  time (author's reasoning; the untested candidates are listed above and in results "L2").
+- Measure the 500 ms idle-poll floor separately (Q2 left it unchanged and unmeasured).
+- Consider `clock_timestamp()` for `processed_at` so latency includes apply time (Q7 deferred it as a behaviour
+  change).
+- Run undo or admin actions under concurrent load (Q8 left it out of scope).
+- Repeat the CI red proof to get a rate rather than one run (author's reasoning; not planned).
