@@ -10,7 +10,9 @@ embed each run's captured stdout and stderr unchanged, preceded by the wrapper's
 
 ## Hardware and software (scripts/hw-info.ps1, run 2026-11-29T00:14:33Z)
 
-Same text in `results/phase10-hardware.md`:
+Same text in `results/phase10-hardware.md` (that file has no commit stamp of its own: it is a machine snapshot,
+not a run; it was taken during this evidence session at commit 15b5157, see the header above; note added
+2026-11-29, audit):
 
 ```text
 hw-info date: 2026-11-29T00:14:33Z

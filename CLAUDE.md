@@ -756,6 +756,19 @@ main level with origin. This Status edit is committed with 7a (step 7's first co
   hard_kills=30 workers=3` + required fields ok, N1 `RESULT target=naive seeds=3 failing_seeds=3 violations=61
   restarts=37 hard_kills=2`, all GATE PASS (log: scratchpad of session f67ba6ad-..., run_46312953851.log, not
   evidence). Open future work (not planned): undo compensation, a timed demo rehearsal, Phase 10 scaling limit cause.
+  Status commit 522e6a4 pushed; its CI run 46314429486 success.
+  Handoff (2026-11-29, session 25): /audit DONE (no fixes beyond the 2 notes below): 18 PASS, 1 SKIP (5: receiver not
+  running, user said), 1 FAIL (17). Highlights: test 17 pkgs, vet, gofmt, build, migrations 1-7 applied; deny,
+  Read-deny and .env-hook canaries all blocked; secret scan count 0; naive diffs = fault points + the Rule 4
+  exception only; each migration 1 commit; item 18 (reviewer) 0 summary-table mismatches, 3 untraceable cells
+  (phase4 Part 1 table, phase9 wall-time seconds only in a scratchpad, phase5 log counts from bin\supervised.log);
+  worktree C:/dev/relayguard-phase4 kept on purpose. FAIL 17 = 3 Phase 5 results files with vcs.modified=true
+  (pre clean-tree rule) + results/phase10-hardware.md without a commit stamp. USER DECISION: add doc notes only,
+  results files unchanged -> done: docs/phase5-results.md provenance note after the chaos table "Results files"
+  paragraph; docs/phase10-results.md hardware sentence notes the snapshot was taken at 15b5157. Files: those 2
+  docs + this Status edit (docs only, no /verify). bin/ was rebuilt by the audit (from 522e6a4, gitignored).
+  No agents or project processes running. Audit notes + this Status COMMITTED and PUSHED (user OK). EXACT NEXT
+  STEP: nothing is planned (all ROADMAP phases done; future work above needs a plan + user OK).
 - Model policy ADOPTED by the user 2026-11-14 (see Token discipline, Agent models). Conserve tokens wherever possible.
 - Incident (2026-11-13): the experiment-runner ran `taskkill /IM python.exe` to kill a stray interactive python it
   started (it said it was the only python.exe). Told the user. Brief runners: never kill by image name.

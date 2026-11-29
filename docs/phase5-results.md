@@ -639,6 +639,11 @@ Results files: `results/relayguard-crash-lease.md` (E3 evidence) and `results/re
 `results/relayguard-crash-lease-unattended.md` (plain rename, approved by the user) so that the
 evidence run could write the original name. E3b and E5 were not run.
 
+Provenance note (added 2026-11-29, audit): all three results files above record the worker binary as
+`vcs.revision=2c708e6... vcs.modified=true` (line 7 of each). These runs predate the clean-tree evidence rule,
+which started in Phase 6; why `vcs.modified=true` was expected in this phase is explained at line 143. The files
+are unchanged.
+
 ### E3 (evidence): regression (phase 4 crash config plus the lease)
 
 Date: 2026-11-12 (UTC), started 00:39:34Z, finished 00:41:12Z. HEAD `2c708e6`. Binaries, tree and
