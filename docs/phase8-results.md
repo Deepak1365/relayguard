@@ -330,6 +330,7 @@ chaos	N1 negative control (naive, must report violations) GATE PASS (violations)
 
 - Note: this run shows that the green-run gap is closed only in the sense that a test now exists. Whether TestDBCheckStateRules fails under the `ci-red/8b-checker`
   mutation was **not re-run in CI**: no red-proof run exists for it. The 446218e commit message says six checker mutations each fail it (locally, not recorded here).
+- 2026-11-29: that red proof has since run in CI, see docs/final-polish-results.md (FP-d, run 46304251715).
 
 ## Observations and unexpected things
 

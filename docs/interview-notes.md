@@ -676,10 +676,13 @@ runs do, so those two are not like-for-like."
   until I bump them by hand (plan Q6, `:147`; 0007:58).
 - Undo-all property runs (E4 from Phase 6) are not in CI; only crash seeds 1-3, poison seed 1 and
   naive seeds 1-3 are (plan Q4, `:146`; 0007:58-59).
-- `TestDBCheckStateRules` was not re-run as a CI red proof. Reading the test, it calls the exported
-  `CheckState` (`check_db_test.go:127`), so the 8b-checker break should fail it. The `446218e` commit
-  message says six checker mutations each fail it; those were local runs, not recorded in a results
-  doc (`results:331-332`; 0007:47-52).
+- At the end of Phase 8, `TestDBCheckStateRules` had not been re-run as a CI red proof; it was only
+  argued by reading (`results:331-332`). Closed in Final polish FP-d (2026-11-29): branch
+  `ci-red/fp-checker` with the same no-op `CheckState` mutation, CI run 46304251715, caught in 1 of 1
+  attempts: the test job failed at `TestDBCheckStateRules` only (all 9 subtests, the other 169
+  top-level `TestDB*` passed) and the naive control's gate failed (docs/final-polish-results.md,
+  "FP-d"). The `446218e` commit message's six local checker mutations are still not recorded in a
+  results doc.
 - Linux-only CI: a failure there would be a portability finding, not noise (0007:56-57).
 - The "before" skip is inferred, not displayed in its log (`results:68-71`).
 - The self-test uses synthetic logs, so it shows the gate logic works, not that real chaos output
@@ -697,16 +700,17 @@ reported `violations=0` and the gate failed with 'chaos exit code was 0, expecte
 check correctness was itself untested (header comment, `check_db_test.go:3-10`). I added
 `TestDBCheckStateRules`: each case changes either the stored rows or the expected state, asserts the
 exact violations, and sits next to a clean positive control, so both a silent checker and an
-everything-is-wrong checker fail (`check_db_test.go:6-10`). Honest status: I did not push a new red
-proof to confirm CI now fails under that mutation; I checked it by reading that the test calls the
-exported function; the `446218e` commit message also reports six local checker mutations failing it,
-which is not recorded in a results doc (`results:331-332`).
+everything-is-wrong checker fail (`check_db_test.go:6-10`). Later I pushed a red proof with the same
+mutation (Final polish FP-d, CI run 46304251715): this time the test job failed at
+`TestDBCheckStateRules`, all 9 subtests including the positive control, in 1 of 1 attempts
+(docs/final-polish-results.md, "FP-d").
 Lesson: the negative control was worth its cost in that one run, and a check that cannot fail is the
 first thing to test."
 
 ### What I'd do next
 
-- Push a red proof for `TestDBCheckStateRules` so the fix is shown in CI, not only argued.
+- ~~Push a red proof for `TestDBCheckStateRules`~~ Done in Final polish FP-d (CI run 46304251715,
+  docs/final-polish-results.md, "FP-d").
 - Add Dependabot or a scheduled bump for the SHA pins (0007:58).
 - Consider `-race` and the undo-all property run if job time allows (0007:58-59).
 - Keep the CI-versus-local caveat in any future table; do not mix the numbers.

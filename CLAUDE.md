@@ -681,6 +681,34 @@ main level with origin. This Status edit is committed with 7a (step 7's first co
   effect_key_mismatch (correct new behaviour; the lead skipped db-test because no DB test file changed, but the DB
   test calls judgeEffects via CheckOutbox). LESSON: run db-test whenever code a DB test calls changes. Fix: expected
   list updated; db-test 170 TestDB* PASS 0 FAIL 0 SKIP. Log: scratchpad of session 47ee0189-..., run_46305762411.log.
+  Fix COMMITTED 56623e3 and PUSHED; CI run 46306233704 success (test 20:23:30Z->20:24:26Z, 170 TestDB* PASS, 0
+  FAIL/SKIP; chaos ->20:25:47Z, R1-R4 + N1 GATE PASS; R3 duplicates_absorbed=44). FP-b section of the results doc
+  now has both runs (red + green); ROADMAP FP-b ticked. FP-b DONE. Uncommitted (go with the FP-d docs commit):
+  final-polish-results.md, 0007, ROADMAP tick, this line. NEXT: FP-d docs (interview-notes citations, phase8-results
+  pointer line), Opus review of final-polish-results.md, commit + push; then FP-e, FP-f, FP-g.
+  Handoff (2026-11-29, session 23): USER: "go ahead with the FP-d docs, then finish all the subsequent docs (FP-e,
+  FP-f, FP-g) but we'll commit one by one" -> one commit per step, ask before each commit/push as usual; GIF still
+  needs its own OK (Q6). FP-d docs IN PROGRESS: docs/interview-notes.md Phase 8 section edited by the lead (3 spots:
+  "Tradeoffs" bullet, "Tell me about a bug" honest-status sentences, "What I'd do next" item struck as done), all
+  citing docs/final-polish-results.md "FP-d" and CI run 46304251715. NOT yet done: one appended dated pointer line in
+  docs/phase8-results.md after the :331-332 "not re-run in CI" note (existing text unchanged), e.g. "- 2026-11-29:
+  red proof since run in CI, see docs/final-polish-results.md (FP-d, run 46304251715)." Then reviewer (Opus) on
+  final-polish-results.md (all sections; numbers vs scratchpad logs: session 4b353ed3-... run_46303391770.log,
+  run_46304251715.log, fpd_subfails.txt, fpa_ci_selftest.txt, fpb_*.txt; session 47ee0189-...
+  run_46305762411.log, run_46306233704.log, fpb_dbtest.txt) + the interview-notes edits + 0007 pin-check lines.
+  Then FP-d docs commit (user OK): final-polish-results.md, 0007, interview-notes.md, phase8-results.md, ROADMAP
+  (FP-b tick; FP-d tick after commit), CLAUDE.md. Then push (user OK).
+  Ordering tip for FP-f: right after the FP-d commit the tree is clean -> build the demo binaries THEN (plan: clean-tree
+  build), before FP-e drafting dirties README. FP-e (implementer sonnet draft README, reviewer Opus), FP-f
+  (docs/demo-script.md + GIF via headless Edge/CDP, tools in scratchpad), FP-g (interview-coach: resume bullets +
+  Final polish section, reviewer Opus) per docs/final-polish-plan.md. No agents or project processes running; dev
+  DB clean (db-test truncates its own rows). EXACT NEXT STEP: the phase8-results pointer line, then the Opus review.
+  2026-11-29 (session 24): pointer line added (phase8-results.md:333). Review (Opus) of final-polish-results.md,
+  interview-notes, 0007, phase8 pointer: 0 blocking, all numbers matched the logs; should-fix (0007:51 stale "not
+  re-run" -> dated pointer appended) + 4 nits (excerpt omissions listed; smoke command lines NOT saved -> say so and
+  cite ci.yml:146/:163; job times from gh --json jobs; lead mutation "output not saved") applied by the lead, no r2.
+  ROADMAP FP-d ticked. FP-d docs committed and pushed (user OK). NEXT: build demo binaries on the clean tree (FP-f),
+  then FP-e (README), FP-f, FP-g, one commit each, ask before each commit/push; GIF needs its own OK (Q6).
 - Model policy ADOPTED by the user 2026-11-14 (see Token discipline, Agent models). Conserve tokens wherever possible.
 - Incident (2026-11-13): the experiment-runner ran `taskkill /IM python.exe` to kill a stray interactive python it
   started (it said it was the only python.exe). Told the user. Brief runners: never kill by image name.
