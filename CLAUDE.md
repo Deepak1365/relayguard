@@ -747,7 +747,15 @@ main level with origin. This Status edit is committed with 7a (step 7's first co
   blocking; should-fix: mutation count 5 not 3, masking sentence reversed, "proved"/"re-checks the claims"
   overclaim, Phase 9 limitations/"next" items now done -> struck/pointed to Final polish; nits: citations) -> all
   applied by the lead (reviewer's 0007:61-67 was wrong: file ends at :66, kept :61-66). ROADMAP FP-g ticked, FINAL
-  POLISH DONE. All ROADMAP phases done.
+  POLISH DONE. All ROADMAP phases done. FP-g COMMITTED b54fd61 and PUSHED. CI run 46312953851 success (test
+  21:35:07Z->21:36:12Z, 170 top-level TestDB* PASS, 0 FAIL/SKIP; chaos ->21:37:27Z): R1 `RESULT target=relayguard
+  seeds=3 failing_seeds=0 violations=0 restarts=33 hard_kills=2`, R2 `RESULT target=relayguard seeds=1 failing_seeds=0
+  violations=0 restarts=27 hard_kills=2`, R3 `RESULT target=relayguard seeds=2 failing_seeds=0 violations=0
+  restarts=39 hard_kills=20 outbox_rows=163 raw_deliveries=205 effects=163 duplicates_absorbed=42 relay_restarts=39
+  relay_kills=9` + required fields ok, R4 `RESULT target=relayguard seeds=8 failing_seeds=0 violations=0 restarts=71
+  hard_kills=30 workers=3` + required fields ok, N1 `RESULT target=naive seeds=3 failing_seeds=3 violations=61
+  restarts=37 hard_kills=2`, all GATE PASS (log: scratchpad of session f67ba6ad-..., run_46312953851.log, not
+  evidence). Open future work (not planned): undo compensation, a timed demo rehearsal, Phase 10 scaling limit cause.
 - Model policy ADOPTED by the user 2026-11-14 (see Token discipline, Agent models). Conserve tokens wherever possible.
 - Incident (2026-11-13): the experiment-runner ran `taskkill /IM python.exe` to kill a stray interactive python it
   started (it said it was the only python.exe). Told the user. Brief runners: never kill by image name.
