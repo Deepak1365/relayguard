@@ -256,6 +256,24 @@ So every wait ends.
 - Known red window: after UC-b, `-undo-all` reports `undo_outbox_changed` until UC-c lands. CI has no `-undo-all`
   step, so CI stays green. UC-b is committed but pushed together with UC-c (Q9).
 - Regression: R1 crash 1-3 and R3-flag outbox 1-3 (no undo), 0 violations.
+- UC-b implementation note (2026-11-30):
+  - Choices beyond the plan, each accepted in the Opus review:
+    - The done audit row is inserted with `outbox: []` and filled in by `jsonb_set` in the same transaction. The row
+      must exist before the reverts (undo change_log rows reference it), but retraction ids exist only after the enqueue.
+    - `OutboxAction.from_status` field added.
+    - Retraction id read back by `retracts_id` (UNIQUE), so `EnqueueRetraction`'s signature is unchanged.
+    - A `cancelled` original is a plain, non-audited error. It is unreachable: only Undo cancels, and the event is then undone.
+    - The cancel UPDATE has no attempts guard in its WHERE. The `outbox_cancel_unclaimed` CHECK refuses a claimed row loudly.
+    - The test copies the relay's claim SQL, with a comment to keep the two in step.
+  - Tests:
+    - 8 DB tests (sent and dead are separate tests), plus a `TestPlanOutbox` unit test (lead). Its mutation "cancel
+      every pending" fails `undo_test.go:74`.
+    - `TestDBUndoLeavesOutboxUntouched` removed.
+    - Changed assertion: `TestDBOutboxSnapshotAroundUndo` expects `undo_outbox_changed` after a real undo (the red
+      window above; UC-c restores clean). Its controls now take a fresh baseline before each change.
+    - 181 TestDB* pass.
+  - Mutations (a)-(e) fail the named tests (`undo_outbox_db_test.go` :227, :190, :360/:364, :157, :265). The
+    reviewer re-ran (c).
 
 ### UC-c: checker and harness (implementer OPUS: changes the independent judge's expected set and the undo-phase snapshot semantics, the same kind of work 9c was)
 - `internal/sim/outbox_check.go`:

@@ -250,12 +250,23 @@ func TestDBOutboxSnapshotAroundUndo(t *testing.T) {
 	if _, err := admin.Undo(ctx, pool, admin.UndoRequest{InboxID: subU, Actor: "dbtest", Reason: "outbox snapshot"}, admin.Options{}); err != nil {
 		t.Fatalf("undo: %v", err)
 	}
-	wantViolations(t, CompareOutboxSnapshots(before, snap()))
+	// UC-b (docs/undo-compensation-plan.md): undo now cancels sub_u's pending,
+	// never-claimed notice, and this comparison does not yet allow that; UC-c
+	// narrows it, and this expectation goes back to clean. Until then it is
+	// the plan's known red window for -undo-all.
+	wantViolations(t, CompareOutboxSnapshots(before, snap()), "undo_outbox_changed outbox")
 
+	// The controls below compare against the post-undo state, so each one
+	// still proves on its own that the comparison sees the change.
+	before = snap()
+	wantViolations(t, CompareOutboxSnapshots(before, snap()))
 	mustExec(t, pool, `UPDATE outbox SET payload = payload || '{"x":1}' WHERE idempotency_key = $1`,
 		keyOf("us", "sub_u", "subscription_notice"))
 	wantViolations(t, CompareOutboxSnapshots(before, snap()), "undo_outbox_changed outbox")
 
+	// Fresh baseline after the payload edit, so the delete control below
+	// fails only if the delete itself goes unnoticed.
+	before = snap()
 	mustExec(t, pool, `DELETE FROM outbox WHERE idempotency_key = $1`, keyOf("us", "cus", "welcome_email"))
 	after := snap()
 	if len(after.Rows) != 3 {

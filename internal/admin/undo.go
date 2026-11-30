@@ -12,11 +12,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Deepak1365/relayguard/internal/changelog"
+	"github.com/Deepak1365/relayguard/internal/outbox"
 )
 
 var (
 	// ErrNotUndoable: the event's state does not allow an undo (only done
-	// events with recorded changes, never one already undone). Audited.
+	// events with recorded changes, never one already undone), or one of its
+	// outbox messages is being delivered right now. Audited.
 	ErrNotUndoable = errors.New("event cannot be undone")
 	// ErrConflict: rows the event changed were changed again later, by an
 	// event that is not undone or outside RelayGuard. The result lists every
@@ -78,6 +80,28 @@ type UndoResult struct {
 	Changes    []changelog.Change // done: the undo change_log rows, in seq order
 	Conflicts  []Conflict         // refused with ErrConflict
 	Warnings   []string           // done: consequences the operator should know about
+	// Outbox: done: what the undo did with each of the event's original outbox
+	// messages. Set only after the commit, like Outcome.
+	Outbox []OutboxAction
+}
+
+// Outbox actions of an undo (docs/undo-compensation-plan.md D1), as stored in
+// the done audit row's detail.outbox.
+const (
+	OutboxCancelled   = "cancelled"   // never claimed: withdrawn, nothing was sent
+	OutboxCompensated = "compensated" // sent or dead: an undo_notice retracts it
+)
+
+// OutboxAction is what an undo did with one original outbox message.
+type OutboxAction struct {
+	OutboxID int64  `json:"outbox_id"`
+	Kind     string `json:"kind"`
+	// FromStatus is the message's status when the undo locked it (pending,
+	// sent or dead), so a report can say "was sent" vs "was dead".
+	FromStatus string `json:"from_status"`
+	Action     string `json:"action"` // OutboxCancelled or OutboxCompensated
+	// UndoNoticeID is the retraction row's id; 0 (omitted) when cancelled.
+	UndoNoticeID int64 `json:"undo_notice_id,omitempty"`
 }
 
 // NormalizeUndoRequest trims and checks the request exactly like
@@ -167,6 +191,21 @@ func rowKey(table string, id int64) string { return fmt.Sprintf("%s/%d", table, 
 //     taken while it holds just the inbox row, which no worker waits for.
 //     TestDBApplyWritesExistingRowLast pins that property; a new event type
 //     that breaks it needs a new argument (e.g. locks sorted by table, id).
+//  3. the event's original outbox rows (kind <> undo_notice), FOR NO KEY
+//     UPDATE, in id order, LAST, after the conflict checks passed. No wait
+//     cycle: the only other holders of outbox row locks are the relay's single
+//     autocommit statements (its claim uses SKIP LOCKED and never waits; its
+//     mark-sent / failure / dead-letter updates hold nothing else while they
+//     wait for us), and workers only insert new rows with their own keys. The
+//     undo_notice insert takes KEY SHARE through its foreign keys on the inbox
+//     row and the original outbox row, both already locked by this
+//     transaction. Cost: a relay update of a claimed row can wait for the rest
+//     of this transaction (bounded by lock_timeout / statement_timeout).
+//     The lock, not just a later conditional UPDATE, is what makes the D1
+//     decision sound: without it the read could see attempts = 0 while a
+//     relay's claim is uncommitted. With it, READ COMMITTED waits for that
+//     claim and re-reads the committed row (attempts 1: refused in flight).
+//     TestDBUndoWaitsForRelayClaim pins that.
 //
 // All conflict checks read change_log and the references AFTER the row locks
 // are held: in READ COMMITTED each statement sees what committed before it,
@@ -265,13 +304,29 @@ func Undo(ctx context.Context, pool *pgxpool.Pool, req UndoRequest, opts Options
 		return refuse(ctx, tx, req, res, ErrConflict)
 	}
 
+	// Lock step 3 and the D1 decision, before anything is written, so an
+	// in-flight refusal writes nothing but its refused audit row.
+	originals, err := lockOutbox(ctx, tx, req.InboxID)
+	if err != nil {
+		return res, classify("lock outbox", err)
+	}
+	plan, reason, err := planOutbox(originals)
+	if err != nil {
+		return res, err
+	}
+	if reason != "" {
+		res.Reason = reason
+		return refuse(ctx, tx, req, res, ErrNotUndoable)
+	}
+
 	// The audit row comes first: undo change_log rows must reference it
 	// (CHECK source='undo' <=> admin_action_id IS NOT NULL).
 	var actionID int64
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO admin_actions (action, inbox_id, actor, reason, outcome, detail)
 		VALUES ('undo', $1, $2, $3, 'done',
-		        jsonb_build_object('from_status', $4::text, 'generation', $5::int, 'changes', $6::int))
+		        jsonb_build_object('from_status', $4::text, 'generation', $5::int, 'changes', $6::int,
+		                           'outbox', '[]'::jsonb))
 		RETURNING id`,
 		req.InboxID, req.Actor, req.Reason, res.Status, res.Generation, len(entries)).Scan(&actionID); err != nil {
 		return res, classify("audit undo", err)
@@ -289,6 +344,10 @@ func Undo(ctx context.Context, pool *pgxpool.Pool, req UndoRequest, opts Options
 			warnings = append(warnings, customerDeletedWarning(c))
 		}
 	}
+	outboxActions, err := applyOutboxPlan(ctx, tx, req.InboxID, res.EventID, res.Generation, actionID, originals, plan)
+	if err != nil {
+		return res, classify("outbox", err)
+	}
 	if _, err := tx.Exec(ctx, `UPDATE inbox SET status = 'undone' WHERE id = $1`, req.InboxID); err != nil {
 		return res, classify("mark undone", err)
 	}
@@ -296,7 +355,124 @@ func Undo(ctx context.Context, pool *pgxpool.Pool, req UndoRequest, opts Options
 		return res, fmt.Errorf("commit undo: %w", err)
 	}
 	res.Outcome, res.ActionID, res.Changes, res.Warnings = UndoDone, actionID, changes, warnings
+	res.Outbox = outboxActions
 	return res, nil
+}
+
+// originalMessage is one of the event's original outbox rows, read under its
+// lock.
+type originalMessage struct {
+	row      outbox.Row
+	status   string
+	attempts int
+}
+
+// lockOutbox locks the event's original outbox rows (lock step 3) and reads
+// them. undo_notice rows are not originals: an undone event cannot be undone
+// again, so none exists here today, and none would ever be retracted.
+func lockOutbox(ctx context.Context, tx pgx.Tx, inboxID int64) ([]originalMessage, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT id, inbox_id, generation, kind, idempotency_key, payload::text, status, attempts
+		FROM outbox
+		WHERE inbox_id = $1 AND kind <> 'undo_notice'
+		ORDER BY id
+		FOR NO KEY UPDATE`, inboxID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []originalMessage
+	for rows.Next() {
+		var m originalMessage
+		var payload string
+		if err := rows.Scan(&m.row.ID, &m.row.InboxID, &m.row.Generation, &m.row.Kind, &m.row.IdempotencyKey,
+			&payload, &m.status, &m.attempts); err != nil {
+			return nil, err
+		}
+		m.row.Payload = []byte(payload)
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// planOutbox is the D1 decision table. Pure. It returns the action per row,
+// or a refusal reason for the first message that is in flight:
+//   - pending, attempts 0: never claimed, nothing was sent -> cancel. The
+//     row lock keeps every relay's claim (SKIP LOCKED) away until we commit;
+//     after that the row is no longer pending.
+//   - pending, attempts > 0: a relay claimed it and holds no lock while it
+//     sends, so it may already have reached the consumer. Neither a cancel
+//     (it may have been sent) nor a retraction (it could arrive before the
+//     original) is safe yet -> refuse; the operator retries once it is sent
+//     or dead.
+//   - sent: terminal -> retract with an undo_notice.
+//   - dead: may still have been delivered (lost ack on the last attempt), and
+//     a needless "disregard that" costs less than a stale email -> retract.
+//
+// Any other status (cancelled) means an earlier undo committed, which the
+// undo-once guards above rule out; it is an error, not a decision.
+func planOutbox(originals []originalMessage) ([]OutboxAction, string, error) {
+	var plan []OutboxAction
+	for _, m := range originals {
+		a := OutboxAction{OutboxID: m.row.ID, Kind: m.row.Kind, FromStatus: m.status}
+		switch {
+		case m.status == "pending" && m.attempts == 0:
+			a.Action = OutboxCancelled
+		case m.status == "pending":
+			return nil, fmt.Sprintf("outbox message #%d (%s) is being delivered (attempt %d); undo after it is sent or dead",
+				m.row.ID, m.row.Kind, m.attempts), nil
+		case m.status == "sent" || m.status == "dead":
+			a.Action = OutboxCompensated
+		default:
+			return nil, "", fmt.Errorf("outbox message #%d (%s) has status %q; an undone event's messages cannot be undone again",
+				m.row.ID, m.row.Kind, m.status)
+		}
+		plan = append(plan, a)
+	}
+	return plan, "", nil
+}
+
+// applyOutboxPlan carries out the planned actions (plan[i] is for
+// originals[i]) in the undo transaction and records them in the done audit
+// row. The audit row had to be inserted before
+// the reverts (change_log undo rows reference it), when the retraction ids did
+// not exist yet, so its detail.outbox is filled in here, in the same
+// transaction: nobody can see the row before the commit.
+func applyOutboxPlan(ctx context.Context, tx pgx.Tx, inboxID int64, eventID string, generation int, actionID int64,
+	originals []originalMessage, plan []OutboxAction) ([]OutboxAction, error) {
+	if len(plan) == 0 {
+		return nil, nil
+	}
+	w := outbox.NewWriter(inboxID, generation)
+	for i := range plan {
+		a := &plan[i]
+		switch a.Action {
+		case OutboxCancelled:
+			// No status/attempts guard in the WHERE: the row is locked and was
+			// read as pending/0, and the CHECK outbox_cancel_unclaimed refuses
+			// a claimed row anyway, loudly instead of as "0 rows".
+			if _, err := tx.Exec(ctx, `UPDATE outbox SET status = 'cancelled' WHERE id = $1`, a.OutboxID); err != nil {
+				return nil, fmt.Errorf("cancel outbox %d: %w", a.OutboxID, err)
+			}
+		case OutboxCompensated:
+			if err := w.EnqueueRetraction(ctx, tx, eventID, originals[i].row); err != nil {
+				return nil, err
+			}
+			if err := tx.QueryRow(ctx, `SELECT id FROM outbox WHERE retracts_id = $1`, a.OutboxID).Scan(&a.UndoNoticeID); err != nil {
+				return nil, fmt.Errorf("read retraction of outbox %d: %w", a.OutboxID, err)
+			}
+		}
+	}
+	detail, err := json.Marshal(plan)
+	if err != nil {
+		return nil, fmt.Errorf("encode outbox actions: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE admin_actions SET detail = jsonb_set(detail, '{outbox}', $2::text::jsonb) WHERE id = $1`,
+		actionID, string(detail)); err != nil {
+		return nil, fmt.Errorf("audit outbox actions: %w", err)
+	}
+	return plan, nil
 }
 
 // refuse writes the refusal's audit row, commits it, and returns errKind.

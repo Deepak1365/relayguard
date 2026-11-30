@@ -110,7 +110,7 @@ Each phase is done only when its acceptance criteria are met AND the evidence is
 - Status: plan APPROVED 2026-11-29 (all defaults Q1-Q13): docs/undo-compensation-plan.md. Undo cancels unclaimed
   outbox rows, refuses while a message is in flight, and enqueues one `undo_notice` retraction for sent/dead rows.
     - [x] UC-a: migration 00008 + outbox package (undo_notice kind, cancelled status, retracts_id)
-    - [ ] UC-b: undo cancels / refuses / retracts (implementer Opus; pushed together with UC-c)
+    - [x] UC-b: undo cancels / refuses / retracts (implementer Opus; pushed together with UC-c)
     - [ ] UC-c: checker + harness (CheckCompensation, narrowed GuardedUndo; implementer Opus)
     - [ ] UC-d: CLI, HTTP, UI surface
     - [ ] UC-e: CI step R5 + red proof ci-red/uc-nocomp

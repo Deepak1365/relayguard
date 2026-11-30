@@ -805,6 +805,27 @@ main level with origin. This Status edit is committed with 7a (step 7's first co
   raw_deliveries=298 effects=239 duplicates_absorbed=59 relay_restarts=56 relay_kills=18` (seed 1 took 1m2.7s vs
   ~19 s usual, still 0 viol). Earlier seed-3 flake NOT reproduced (user doesn't know if the laptop slept; cause
   unconfirmed). Scratchpad of session d9578412-..., v_*.txt (not evidence). Receiver stopped by PID, reset-data done.
+  UC-a COMMITTED ea89392 and PUSHED (user OK). CI run 46332769613 success (test 01:05:39Z->01:06:35Z, 174 top-level
+  TestDB* PASS, 0 FAIL/SKIP; chaos 01:05:40Z->01:08:04Z): R1 `RESULT target=relayguard seeds=3 failing_seeds=0
+  violations=0 restarts=32 hard_kills=3`, R2 `RESULT target=relayguard seeds=1 failing_seeds=0 violations=0
+  restarts=28 hard_kills=3`, R3 `RESULT target=relayguard seeds=2 failing_seeds=0 violations=0 restarts=42
+  hard_kills=20 outbox_rows=160 raw_deliveries=202 effects=160 duplicates_absorbed=42 relay_restarts=41 relay_kills=9`
+  + required fields ok, R4 `RESULT target=relayguard seeds=8 failing_seeds=0 violations=0 restarts=69 hard_kills=30
+  workers=3` + required fields ok, N1 `RESULT target=naive seeds=3 failing_seeds=3 violations=60 restarts=35
+  hard_kills=1`, all GATE PASS (log: scratchpad of session d9578412-..., run_46332769613.log, not evidence).
+  USER (2026-11-30): the lead may delete/alter/modify anything INSIDE C:\dev\relayguard (and use the scratchpad)
+  without asking until the project is done; outside paths need a request. Push still needs an OK unless pre-approved.
+  UC-b (session 27): implementer OPUS: internal/admin/undo.go (lockOutbox, planOutbox = D1 table, applyOutboxPlan,
+  UndoResult.Outbox after commit), internal/admin/undo_outbox_db_test.go (8 TestDB*), TestDBUndoLeavesOutboxUntouched
+  removed, sim TestDBOutboxSnapshotAroundUndo now expects undo_outbox_changed (red window until UC-c). Review r1 (Opus)
+  APPROVED; should-fix (fresh baseline before the delete control) + nit 1 (claim-SQL drift comment) + nit 2
+  (TestPlanOutbox, mutation -> undo_test.go:74) done by the lead. Open nits for UC-d: refusal wording "is being
+  delivered" also covers retry backoff (plan wording kept); DTO must emit outbox [] not null. Implementation note in
+  the plan. /verify: vet/gofmt ok, test 17 pkgs, build ok, db-test 181 TestDB* PASS 0 FAIL 0 SKIP; chaos = implementer
+  smokes on the same undo.go (R1 `RESULT target=relayguard seeds=3 failing_seeds=0 violations=0 restarts=35
+  hard_kills=6`, R3 1-3 `... violations=0 restarts=51 hard_kills=23 outbox_rows=237 raw_deliveries=299 effects=237
+  duplicates_absorbed=62 relay_restarts=54 relay_kills=9`, scratchpad ucb_*.txt). reset-data done. UC-b COMMITTED
+  locally, NOT pushed (Q9: push together with UC-c). EXACT NEXT STEP: UC-c per the plan (implementer OPUS).
 - Model policy ADOPTED by the user 2026-11-14 (see Token discipline, Agent models). Conserve tokens wherever possible.
 - Incident (2026-11-13): the experiment-runner ran `taskkill /IM python.exe` to kill a stray interactive python it
   started (it said it was the only python.exe). Told the user. Brief runners: never kill by image name.
