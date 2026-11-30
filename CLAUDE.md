@@ -962,9 +962,26 @@ main level with origin. This Status edit is committed with 7a (step 7's first co
   code was 1, expected 0`; N1 not run. Test job: 5 top-level TestDB* FAIL (178 PASS): internal/admin
   TestDBUndoRetractsSent, TestDBUndoRetractsDead, TestDBUndoTwiceNoSecondRetraction; internal/sim TestDBGuardedUndo,
   TestDBCheckCompensationRealUndo. Logs: scratchpad of session 0962acd3-..., run_46450149540.log /
-  run_46450217901.log (not evidence). Branch DELETED local + origin. ROADMAP UC-e ticked. UC-e DONE. This Status +
-  tick are uncommitted (go with UC-f). EXACT NEXT STEP: UC-f per docs/undo-compensation-plan.md "### UC-f"
-  (experiment-runner sonnet from a clean tree: commit this Status first so the tree is clean).
+  run_46450217901.log (not evidence). Branch DELETED local + origin. ROADMAP UC-e ticked. UC-e DONE. Status + tick
+  COMMITTED e03f1b5 and PUSHED (user OK; docs only, CI not watched).
+  Handoff (2026-11-30, session 30): USER OK to start UC-f; NOT started (context handoff). Tree CLEAN at e03f1b5 (this
+  Status edit is the only change; commit it first, docs only, user OK needed, OR brief the runner to build BEFORE any
+  edit). No agents or project processes running; ports 8080/8091 free; dev DB reset; bin/ last built at 26c8123
+  parents (same Go code as e03f1b5, but REBUILD on the clean tree for vcs.modified=false).
+  UC-f commands (O3 = O1 flags from docs/phase9-results.md:65 + `-undo-all newest`): U1 `chaos -target relayguard
+  -dup 0.2 -reorder 10 -supervise bin/worker.exe -supervise-relay bin/relay.exe -outbox -seeds 1-20 -crash-rate 0.1
+  -kill-interval 2s -relay-crash-rate 0.05 -relay-kill-interval 5s -lease 1s -sink-lost-ack-rate 0.1
+  -sink-fail-rate 0.1 -undo-all newest -out <scratchpad>/undo-comp-u1.md`; U2 same with `-undo-all random -seeds 1-5`;
+  U3 `-undo-all newest -seeds 1-5` WITHOUT -outbox/-supervise-relay/relay/sink flags (R1-style crash flags); regression
+  R1 crash 1-3 and R3 outbox 1-3 (ci.yml flags). Expectations per plan UC-f. Brief also: record `go version -m` of
+  chaos/worker/relay, receiver started how, every command + exit code, reset-data before each run, stop processes by
+  PID only (never by image name), outputs to the scratchpad then copy byte-identical to results/undo-comp-{u1,u2,u3}.md.
+  EXACT NEXT STEP: experiment-runner (sonnet) for the runs + results files + docs/undo-compensation-results.md draft
+  (caveats listed in plan UC-f; -undo-all tables gained Retractions/Cancellations/Unmatched columns in UC-c;
+  retractions_unmatched only unit/DB covered, > 0 only on a seed with outbox_dead; UI undo-outcome branch untested
+  (UC-d, Q12) -> limitations; UC-e red proof = the "before", cite CI run 46450217901) -> reviewer (Opus) -> 0011 +
+  pointer lines + README :211/:256 (implementer sonnet) -> reviewer -> interview-coach -> reviewer -> ticks ->
+  commit + push (user OK).
 - Model policy ADOPTED by the user 2026-11-14 (see Token discipline, Agent models). Conserve tokens wherever possible.
 - Incident (2026-11-13): the experiment-runner ran `taskkill /IM python.exe` to kill a stray interactive python it
   started (it said it was the only python.exe). Told the user. Brief runners: never kill by image name.
