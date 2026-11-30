@@ -143,6 +143,84 @@ func mustClaim(t *testing.T, r *relay) claimed {
 	return c
 }
 
+// A cancelled row (undo withdrew it before any claim) is never claimed, and
+// nothing reaches the consumer. A pending twin proves the relay was running.
+func TestDBRelayNeverClaimsCancelled(t *testing.T) {
+	pool := dbtest.Pool(t)
+	s, srv := newSink(t, sink.Config{})
+	cancelled, _ := enqueue(t, pool, "rnc_1")
+	twin, _ := enqueue(t, pool, "rnc_2")
+	if _, err := pool.Exec(context.Background(), `UPDATE outbox SET status = 'cancelled' WHERE id = $1`, cancelled); err != nil {
+		t.Fatal(err)
+	}
+	r := newTestRelay(pool, srv.URL)
+
+	mustProcess(t, r, true) // the twin
+	mustProcess(t, r, false)
+	if st := readOutbox(t, pool, twin); st.Status != "sent" {
+		t.Fatalf("twin: %+v, want sent", st)
+	}
+	if st := readOutbox(t, pool, cancelled); st.Status != "cancelled" || st.Attempts != 0 || st.Sent {
+		t.Fatalf("cancelled row: %+v, want untouched", st)
+	}
+	if n := len(s.Snapshot().Deliveries); n != 1 {
+		t.Fatalf("deliveries %d, want 1 (the twin only)", n)
+	}
+}
+
+// An undo_notice travels like any message: header key = stored key, body =
+// stored payload, attributed to (event, undo_notice).
+func TestDBRelaySendsUndoNotice(t *testing.T) {
+	pool := dbtest.Pool(t)
+	ctx := context.Background()
+	s, srv := newSink(t, sink.Config{})
+	origID, origKey := enqueue(t, pool, "rsu_1")
+	var row outbox.Row
+	if err := pool.QueryRow(ctx, `
+		SELECT id, inbox_id, generation, kind, idempotency_key, payload::text FROM outbox WHERE id = $1`, origID).
+		Scan(&row.ID, &row.InboxID, &row.Generation, &row.Kind, &row.IdempotencyKey, &row.Payload); err != nil {
+		t.Fatal(err)
+	}
+	r := newTestRelay(pool, srv.URL)
+	mustProcess(t, r, true) // the original is delivered first
+	eventID := dbtest.EventPrefix + "rsu_1"
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if err := outbox.NewWriter(row.InboxID, 0).EnqueueRetraction(ctx, tx, eventID, row); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var undoID int64
+	if err := pool.QueryRow(ctx, `SELECT id FROM outbox WHERE kind = 'undo_notice'`).Scan(&undoID); err != nil {
+		t.Fatal(err)
+	}
+
+	mustProcess(t, r, true)
+	st := readOutbox(t, pool, undoID)
+	if st.Status != "sent" || !st.Sent || st.Attempts != 1 {
+		t.Fatalf("undo_notice row: %+v, want sent after 1 attempt", st)
+	}
+	snap := s.Snapshot()
+	if len(snap.Deliveries) != 2 || len(snap.Effects) != 2 {
+		t.Fatalf("sink: %d deliveries %d effects, want 2 2", len(snap.Deliveries), len(snap.Effects))
+	}
+	d := snap.Deliveries[1]
+	if d.Key != outbox.IdempotencyKey(eventID, outbox.KindUndoNotice) || string(d.Body) != st.Payload {
+		t.Fatalf("delivery key %q body %s, want the undo_notice key and stored body %s", d.Key, d.Body, st.Payload)
+	}
+	if d.EventID != eventID || d.Kind != outbox.KindUndoNotice {
+		t.Fatalf("delivery attributed to %s/%s", d.EventID, d.Kind)
+	}
+	if !strings.Contains(string(d.Body), origKey) {
+		t.Fatalf("body %s does not name the retracted key %s", d.Body, origKey)
+	}
+}
+
 func TestDBRelaySendsAndMarksSent(t *testing.T) {
 	pool := dbtest.Pool(t)
 	s, srv := newSink(t, sink.Config{})

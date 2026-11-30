@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Deepak1365/relayguard/internal/app"
 	"github.com/Deepak1365/relayguard/internal/changelog"
@@ -348,5 +349,167 @@ func TestDBReplayStaleEnqueuesAtGeneration1(t *testing.T) {
 	if last.InboxID != old || last.Generation != 1 || last.Kind != "subscription_notice" ||
 		last.Key != "rg:stripe:evt_dbtest_obr_old:subscription_notice" {
 		t.Fatalf("replayed event's outbox row: %+v, want inbox %d generation 1 subscription_notice", last, old)
+	}
+}
+
+// wantCheck asserts err is a CHECK violation (23514) of the named constraint.
+func wantCheck(t *testing.T, err error, name string) {
+	t.Helper()
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23514" || pgErr.ConstraintName != name {
+		t.Fatalf("err = %v, want check violation of %s", err, name)
+	}
+}
+
+// enqueueOne commits one welcome_email for a fresh inbox row and returns the
+// outbox row as stored.
+func enqueueOne(t *testing.T, pool *pgxpool.Pool, suffix string) (outbox.Row, string) {
+	t.Helper()
+	ctx := context.Background()
+	inboxID := dbtest.InsertEvent(t, pool, suffix, "customer.created", dbtest.CustomerObject("cus_dbtest_"+suffix))
+	eventID := dbtest.EventPrefix + suffix
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if err := outbox.NewWriter(inboxID, 0).Enqueue(ctx, tx, outbox.KindWelcomeEmail, eventID,
+		map[string]any{"to": suffix + "@example.test", "customer_id": "cus_dbtest_" + suffix}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	row := outbox.Row{InboxID: inboxID}
+	if err := pool.QueryRow(ctx, `
+		SELECT id, generation, kind, idempotency_key, payload::text FROM outbox WHERE inbox_id = $1`, inboxID).
+		Scan(&row.ID, &row.Generation, &row.Kind, &row.IdempotencyKey, &row.Payload); err != nil {
+		t.Fatal(err)
+	}
+	return row, eventID
+}
+
+// The database itself refuses to cancel a claimed row (attempts > 0), and
+// refuses to cancel a retraction. The attempts = 0 case is the positive
+// control: without it a CHECK that rejected every cancel would pass.
+func TestDBOutboxCancelRequiresUnclaimed(t *testing.T) {
+	pool := dbtest.Pool(t)
+	ctx := context.Background()
+	claimed, _ := enqueueOne(t, pool, "occ_1")
+	fresh, _ := enqueueOne(t, pool, "occ_2")
+	if _, err := pool.Exec(ctx, `UPDATE outbox SET attempts = 1 WHERE id = $1`, claimed.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, err := pool.Exec(ctx, `UPDATE outbox SET status = 'cancelled' WHERE id = $1`, claimed.ID)
+	wantCheck(t, err, "outbox_cancel_unclaimed")
+
+	if _, err := pool.Exec(ctx, `UPDATE outbox SET status = 'cancelled' WHERE id = $1`, fresh.ID); err != nil {
+		t.Fatalf("cancelling an unclaimed row: %v", err)
+	}
+
+	// A retraction (never claimed here) still cannot be cancelled.
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if err := outbox.NewWriter(claimed.InboxID, 0).EnqueueRetraction(ctx, tx, dbtest.EventPrefix+"occ_1", claimed); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_, err = pool.Exec(ctx, `UPDATE outbox SET status = 'cancelled' WHERE kind = 'undo_notice'`)
+	wantCheck(t, err, "outbox_cancel_unclaimed")
+}
+
+// kind and retracts_id go together (CHECK), a row is retracted at most once
+// (UNIQUE), and EnqueueRetraction builds the planned payload, key, generation
+// and link.
+func TestDBOutboxRetractionShape(t *testing.T) {
+	pool := dbtest.Pool(t)
+	ctx := context.Background()
+	orig, eventID := enqueueOne(t, pool, "ors_1")
+	if _, err := pool.Exec(ctx, `UPDATE outbox SET generation = 2 WHERE id = $1`, orig.ID); err != nil {
+		t.Fatal(err)
+	}
+	orig.Generation = 2
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	w := outbox.NewWriter(orig.InboxID, 0)
+	if err := w.EnqueueRetraction(ctx, tx, eventID, orig); err != nil {
+		t.Fatal(err)
+	}
+	// A retraction cannot itself be retracted (Go-side guard).
+	retr := outbox.Row{ID: 99, InboxID: orig.InboxID, Kind: outbox.KindUndoNotice, IdempotencyKey: "k"}
+	if err := w.EnqueueRetraction(ctx, tx, eventID, retr); err == nil {
+		t.Fatal("retracting an undo_notice succeeded, want an error")
+	}
+	// Go-side guards: each must refuse before any SQL runs. A Postgres error
+	// (e.g. outbox_once) would mean the guard is missing and the database
+	// caught it instead, so it counts as a failure here.
+	goRefusal := func(name string, err error) {
+		t.Helper()
+		var pe *pgconn.PgError
+		if err == nil || errors.As(err, &pe) {
+			t.Fatalf("%s: err = %v, want a Go-side refusal before any SQL", name, err)
+		}
+	}
+	// The event id must be the one in the original's key.
+	goRefusal("other event id", w.EnqueueRetraction(ctx, tx, eventID+"_other", orig))
+	// The original must belong to the writer's inbox row.
+	foreign := orig
+	foreign.InboxID = orig.InboxID + 1
+	goRefusal("other inbox row", w.EnqueueRetraction(ctx, tx, eventID, foreign))
+	// Enqueue refuses undo_notice: only EnqueueRetraction may create one.
+	goRefusal("Enqueue(undo_notice)", w.Enqueue(ctx, tx, outbox.KindUndoNotice, eventID, map[string]any{}))
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	rows := dbtest.Outbox(t, pool)
+	wantOutboxCount(t, rows, 2, "original + retraction")
+	r := rows[1]
+	if r.Kind != "undo_notice" || r.Key != "rg:stripe:"+eventID+":undo_notice" || r.Status != "pending" ||
+		r.Generation != 2 || r.RetractsID == nil || *r.RetractsID != orig.ID {
+		t.Fatalf("retraction row: %+v, want undo_notice, key for the event, pending, generation 2, retracts %d", r, orig.ID)
+	}
+	var ok bool
+	if err := pool.QueryRow(ctx, `SELECT payload = $1::jsonb FROM outbox WHERE retracts_id = $2`,
+		`{"event_id": "`+eventID+`", "kind": "undo_notice", "to": "ors_1@example.test", `+
+			`"retracts_key": "`+orig.IdempotencyKey+`", "retracts_kind": "welcome_email"}`, orig.ID).Scan(&ok); err != nil || !ok {
+		t.Fatalf("retraction payload mismatch (ok=%v err=%v): %s", ok, err, r.Payload)
+	}
+
+	other := dbtest.InsertEvent(t, pool, "ors_2", "customer.created", dbtest.CustomerObject("cus_dbtest_ors2"))
+	ins := func(inbox int64, kind, key string, retracts *int64) error {
+		_, err := pool.Exec(ctx, `
+			INSERT INTO outbox (inbox_id, generation, kind, idempotency_key, payload, retracts_id)
+			VALUES ($1, 0, $2, $3, '{}', $4)`, inbox, kind, key, retracts)
+		return err
+	}
+	wantCheck(t, ins(other, "undo_notice", "s1", nil), "outbox_retraction_shape")
+	wantCheck(t, ins(other, "welcome_email", "s2", &orig.ID), "outbox_retraction_shape")
+	// Second retraction of the same row: UNIQUE.
+	var pgErr *pgconn.PgError
+	if err := ins(other, "undo_notice", "s3", &orig.ID); !errors.As(err, &pgErr) ||
+		pgErr.Code != "23505" || pgErr.ConstraintName != "outbox_retracts_id_key" {
+		t.Fatalf("err = %v, want unique violation of outbox_retracts_id_key", err)
+	}
+	// Positive control: a well-formed retraction of another row is accepted,
+	// so the rejections above come from the rules, not from a broken insert.
+	if err := ins(other, "welcome_email", "s5", nil); err != nil {
+		t.Fatal(err)
+	}
+	var otherOrig int64
+	if err := pool.QueryRow(ctx, `SELECT id FROM outbox WHERE idempotency_key = 's5'`).Scan(&otherOrig); err != nil {
+		t.Fatal(err)
+	}
+	if err := ins(other, "undo_notice", "s4", &otherOrig); err != nil {
+		t.Fatalf("well-formed retraction: %v", err)
 	}
 }

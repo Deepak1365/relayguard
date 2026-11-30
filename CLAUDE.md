@@ -769,6 +769,42 @@ main level with origin. This Status edit is committed with 7a (step 7's first co
   docs + this Status edit (docs only, no /verify). bin/ was rebuilt by the audit (from 522e6a4, gitignored).
   No agents or project processes running. Audit notes + this Status COMMITTED and PUSHED (user OK). EXACT NEXT
   STEP: nothing is planned (all ROADMAP phases done; future work above needs a plan + user OK).
+- Undo compensation (2026-11-29, session 26): plan by planner (Opus), USER APPROVED all defaults Q1-Q13,
+  docs/undo-compensation-plan.md (steps UC-a..UC-f, one commit each; UC-b/UC-c implementer OPUS; UC-b pushed only
+  with UC-c). ROADMAP section added. Plan + ROADMAP + this line UNCOMMITTED (go with the UC-a commit).
+  Handoff (2026-11-29, session 26): UC-a IMPLEMENTED (sonnet), review (Opus) APPROVED, its should-fix + nits APPLIED by
+  the lead; NOT committed. Files (UNCOMMITTED): migrations/00008_undo_compensation.sql (new; ALREADY APPLIED to the dev
+  DB, version 8; lead later added a comment-only paragraph, no SQL change), internal/outbox/{outbox.go,outbox_test.go}
+  (KindUndoNotice, StatusCancelled, Row, EnqueueRetraction, shared enqueue), internal/dbtest/outbox.go (RetractsID),
+  cmd/worker/outbox_db_test.go (TestDBOutboxCancelRequiresUnclaimed, TestDBOutboxRetractionShape), cmd/relay/
+  relay_db_test.go (TestDBRelayNeverClaimsCancelled, TestDBRelaySendsUndoNotice). Constraint names: outbox_kind_check,
+  outbox_status_check (rewritten), new outbox_retraction_shape, outbox_cancel_unclaimed, outbox_retracts_id_key.
+  Implementer deviations: defined outbox.Row; EnqueueRetraction refuses cross-inbox / undo_notice originals; CHECKs
+  named. Review fixes (lead): EnqueueRetraction refuses eventID != event in the original's key; Enqueue refuses
+  KindUndoNotice; test asserts each Go guard refuses with a non-PgError (goRefusal); migration comment notes the
+  same-inbox rule is Go + checker only. Mutations: CHECK w/o attempts guard -> outbox_db_test.go:404 (implementer);
+  undo_notice out of ParseIdempotencyKey -> outbox_test.go:28 (implementer + reviewer); relay claim incl. cancelled
+  -> relay_db_test.go:158 (implementer); lead: event-id guard off -> outbox_db_test.go:463 (restored, cmp ok).
+  Lead checks after the fixes: vet/gofmt ok, dev.ps1 test ok, reset-data + db-test 174 TestDB* PASS 0 FAIL 0 SKIP
+  (was 170; db-test ran BEFORE the goRefusal test rewrite, TestDBOutbox* re-ran ok after it).
+  Implementer smokes (scratchpad of session f843101e-..., uca_*.txt, not evidence): R1 1-3 `RESULT target=relayguard
+  seeds=3 failing_seeds=0 violations=0 restarts=35 hard_kills=4`; R3 1-3 FIRST run failing_seeds=1 violations=2
+  (seed 3 outbox_not_sent rows #68/#79; seed 3 took 44m56s vs 16-19 s, suspected laptop suspend, unconfirmed, asked
+  the user, no answer yet); seed 3 alone 0 viol; R3 1-3 rerun `RESULT target=relayguard seeds=3 failing_seeds=0
+  violations=0 restarts=49 hard_kills=15 outbox_rows=240 raw_deliveries=293 effects=240 duplicates_absorbed=53
+  relay_restarts=51 relay_kills=8`. No agents or project processes running; dev DB has db-test leftovers (reset-data
+  before any chaos run).
+  EXACT NEXT STEP: /verify for UC-a (test, build, reset-data + db-test, chaos R1 1-3 AND R3 1-3 again to recheck the
+  flake; reset-data after) -> checkpoint B: commit UC-a with the plan, ROADMAP (tick UC-a) and CLAUDE.md (user OK) ->
+  push (user OK) -> watch CI -> UC-b (implementer OPUS, per plan; commit, but push only with UC-c, Q9).
+  2026-11-30 (session 27): /verify for UC-a ok: test 17 pkgs ok, build ok, reset-data + db-test 174 TestDB* PASS 0
+  FAIL 0 SKIP (after the goRefusal rewrite), chaos R1 1-3 `RESULT target=relayguard seeds=3 failing_seeds=0
+  violations=0 restarts=37 hard_kills=5`; R3 1-3 (CI R3 flags) twice: `RESULT target=relayguard seeds=3
+  failing_seeds=0 violations=0 restarts=50 hard_kills=19 outbox_rows=238 raw_deliveries=297 effects=238
+  duplicates_absorbed=59 relay_restarts=53 relay_kills=8` and `... restarts=65 hard_kills=37 outbox_rows=239
+  raw_deliveries=298 effects=239 duplicates_absorbed=59 relay_restarts=56 relay_kills=18` (seed 1 took 1m2.7s vs
+  ~19 s usual, still 0 viol). Earlier seed-3 flake NOT reproduced (user doesn't know if the laptop slept; cause
+  unconfirmed). Scratchpad of session d9578412-..., v_*.txt (not evidence). Receiver stopped by PID, reset-data done.
 - Model policy ADOPTED by the user 2026-11-14 (see Token discipline, Agent models). Conserve tokens wherever possible.
 - Incident (2026-11-13): the experiment-runner ran `taskkill /IM python.exe` to kill a stray interactive python it
   started (it said it was the only python.exe). Told the user. Brief runners: never kill by image name.

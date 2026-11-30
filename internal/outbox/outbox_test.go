@@ -21,7 +21,7 @@ func TestEnqueueRejectsReservedPayloadKeys(t *testing.T) {
 }
 
 func TestParseIdempotencyKeyRoundTrip(t *testing.T) {
-	for _, kind := range []string{KindWelcomeEmail, KindReceiptEmail, KindSubscriptionNotice} {
+	for _, kind := range []string{KindWelcomeEmail, KindReceiptEmail, KindSubscriptionNotice, KindUndoNotice} {
 		key := IdempotencyKey("evt_123", kind)
 		ev, k, ok := ParseIdempotencyKey(key)
 		if !ok || ev != "evt_123" || k != kind {
