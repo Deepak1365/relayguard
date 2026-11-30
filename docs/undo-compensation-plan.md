@@ -359,6 +359,19 @@ So every wait ends.
   - `TestDBUndoInFlight409` (code `not_undoable`, reason text present, no raw pg text).
 - Mutation: DTO drops `outbox` -> the wire-keys test fails.
 - No click-through (Q12).
+- Implementation note (UC-d, 2026-11-30). Beyond the plan:
+  - Refusal wording is now "outbox message #N (kind) has a delivery attempt in progress or scheduled (attempt k); undo
+    after it is sent or dead", from the exported constant `admin.OutboxInFlightPhrase` (UC-b r1 nit: the old "is being
+    delivered" was false during retry backoff). The two DB tests that matched the old text use the constant.
+  - `FormatUndo` prints the outbox lines through a new unexported `outboxActionLine` (exported at first; made unexported after the light review); the in-flight refusal needed no
+    new code (it already prints `Reason`). No `mapError`/`fail` change: ErrNotUndoable was already 409 `not_undoable`
+    with the wrapped reason text, which holds only ids, kind and attempts.
+  - `undoDTO.outbox` reuses `admin.OutboxAction` (it already has snake_case tags, like `Conflict`); `undo_notice_id` is
+    omitted for a cancelled message (omitempty), the UI/CLI only read it for `compensated`.
+  - `TestDBWireKeysOnRealResponses` now does a second (refused, audited) undo to get a real `outbox: []`, so its
+    action-count assertion went from 1 to 2. `TestDTOWireShape` gained the `outbox` key (unit-level nil -> `[]`).
+  - Mutations (restored, cmp ok): DTO drops `outbox` -> errors_test.go:164 and handlers_db_test.go:589; `outboxActions`
+    returns nil -> errors_test.go:164 and handlers_db_test.go:608.
 
 ### UC-e: CI step R5 and red proof (lead or implementer sonnet; push and branch delete need the user's OK at the time)
 - `ci.yml` R5 runs after R3 and before the receiver stop: the R3 command plus `-undo-all newest`, seeds 1-2. Gate

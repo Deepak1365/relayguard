@@ -507,6 +507,49 @@ func TestDBUndoTwiceAndPreviewUndone(t *testing.T) {
 	wantStatus(t, post(h, path(id, "preview"), ""), 409, "undone")
 }
 
+// A message the relay has claimed (pending, attempts > 0) may already be on
+// its way: the undo is refused 409 not_undoable with the reason text, audited,
+// and nothing changes. No raw Postgres text in the message.
+func TestDBUndoInFlight409(t *testing.T) {
+	h, pool := newHandler(t)
+	id := appliedEvent(t, pool, "inflight", "customer.created", dbtest.CustomerObject(testCustomer))
+	rows := dbtest.Outbox(t, pool)
+	if len(rows) != 1 {
+		t.Fatalf("outbox rows %d, want 1", len(rows))
+	}
+	var origID int64
+	if err := pool.QueryRow(context.Background(),
+		`UPDATE outbox SET attempts = 1 WHERE inbox_id = $1 RETURNING id`, id).Scan(&origID); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := post(h, path(id, "undo"), goodBody)
+	e := wantStatus(t, rec, 409, "not_undoable")
+	if !strings.Contains(e.Message, fmt.Sprintf("outbox message #%d", origID)) || !strings.Contains(e.Message, admin.OutboxInFlightPhrase) {
+		t.Fatalf("message %q, want the reason text naming the message and %q", e.Message, admin.OutboxInFlightPhrase)
+	}
+	for _, raw := range []string{"SQLSTATE", "ERROR:", "pgx", "constraint"} {
+		if strings.Contains(e.Message, raw) {
+			t.Fatalf("message %q leaks %q", e.Message, raw)
+		}
+	}
+	var res undoDTO
+	if err := json.Unmarshal(e.Result, &res); err != nil {
+		t.Fatalf("result %s: %v", e.Result, err)
+	}
+	// Decoded into a struct, so null and [] look alike here; the raw-JSON []
+	// check is TestDBWireKeysOnRealResponses.
+	if res.Outcome != admin.UndoRefused || res.ActionID == 0 || res.Reason == "" || len(res.Outbox) != 0 {
+		t.Fatalf("result %+v, want an audited refusal with a reason and no outbox actions", res)
+	}
+	if got := dbtest.ReadRow(t, pool, id).Status; got != "done" {
+		t.Fatalf("event status %s after the refusal, want done", got)
+	}
+	if after := dbtest.Outbox(t, pool); len(after) != 1 || after[0].Status != "pending" {
+		t.Fatalf("outbox after the refusal %+v, want the one pending row untouched", after)
+	}
+}
+
 // Raw keys on real responses (decoded into maps, not structs).
 func TestDBWireKeysOnRealResponses(t *testing.T) {
 	h, pool := newHandler(t)
@@ -536,11 +579,40 @@ func TestDBWireKeysOnRealResponses(t *testing.T) {
 			t.Fatalf("change key %q missing in %v", k, ch)
 		}
 	}
-	wantStatus(t, post(h, path(cus, "undo"), goodBody), 200, "")
+	rec := post(h, path(cus, "undo"), goodBody)
+	wantStatus(t, rec, 200, "")
+	var undo map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &undo); err != nil {
+		t.Fatal(err)
+	}
+	// The welcome email was never claimed, so the undo cancelled it.
+	ob, ok := undo["outbox"].([]any)
+	if !ok || len(ob) != 1 {
+		t.Fatalf("undo outbox = %#v, want one entry", undo["outbox"])
+	}
+	oa := ob[0].(map[string]any)
+	for _, k := range []string{"outbox_id", "kind", "from_status", "action"} {
+		if _, ok := oa[k]; !ok {
+			t.Fatalf("outbox key %q missing in %v", k, oa)
+		}
+	}
+	if oa["action"] != admin.OutboxCancelled || oa["from_status"] != "pending" {
+		t.Fatalf("outbox entry %v, want cancelled from pending", oa)
+	}
+	// A refused undo did nothing to the outbox: the key is [] not null.
+	rec = post(h, path(cus, "undo"), goodBody)
+	e := wantStatus(t, rec, 409, "not_undoable")
+	var refused map[string]any
+	if err := json.Unmarshal(e.Result, &refused); err != nil {
+		t.Fatal(err)
+	}
+	if ob, ok := refused["outbox"].([]any); !ok || len(ob) != 0 {
+		t.Fatalf("refused undo outbox = %#v, want []", refused["outbox"])
+	}
 	lg = get(fmt.Sprintf("/api/events/%d", cus))
 	acts, _ := lg["actions"].([]any)
-	if len(acts) != 1 {
-		t.Fatalf("log actions %v, want 1", lg["actions"])
+	if len(acts) != 2 { // the undo and the audited second (refused) undo above
+		t.Fatalf("log actions %v, want 2", lg["actions"])
 	}
 	if d, ok := acts[0].(map[string]any)["detail"].(map[string]any); !ok || len(d) == 0 {
 		t.Fatalf("action detail %v, want a JSON object", acts[0])

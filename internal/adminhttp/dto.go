@@ -200,10 +200,21 @@ type undoDTO struct {
 	Changes    []changeDTO      `json:"changes"`
 	Conflicts  []admin.Conflict `json:"conflicts"`
 	Warnings   []string         `json:"warnings"`
+	// Outbox: what the undo did with each original outbox message; [] when it
+	// did nothing (refusal, or an event without messages), never null.
+	Outbox []admin.OutboxAction `json:"outbox"`
+}
+
+func outboxActions(as []admin.OutboxAction) []admin.OutboxAction {
+	if as == nil {
+		return []admin.OutboxAction{} // admin.OutboxAction already has snake_case tags
+	}
+	return as
 }
 
 func toUndo(r admin.UndoResult) undoDTO {
 	return undoDTO{InboxID: r.InboxID, EventID: r.EventID, EventType: r.EventType, Status: r.Status,
 		Generation: r.Generation, Outcome: r.Outcome, Reason: r.Reason, ActionID: r.ActionID,
-		Changes: toChanges(r.Changes), Conflicts: conflicts(r.Conflicts), Warnings: warnings(r.Warnings)}
+		Changes: toChanges(r.Changes), Conflicts: conflicts(r.Conflicts), Warnings: warnings(r.Warnings),
+		Outbox: outboxActions(r.Outbox)}
 }

@@ -324,6 +324,20 @@
       d.warnings.forEach(function (w) { ul.appendChild(el("li", { text: w })); });
       nodes.push(ul);
     }
+    if (d.outbox && d.outbox.length) {
+      nodes.push(el("p", {}, [el("strong", { text: "Outbox messages: " })]));
+      var ob = el("ul");
+      d.outbox.forEach(function (a) {
+        var line = "#" + a.outbox_id + " " + a.kind + " (was " + a.from_status + "): ";
+        line += a.action === "cancelled"
+          ? "cancelled, nothing was sent"
+          : a.action === "compensated"
+            ? "compensated, undo_notice #" + a.undo_notice_id + " retracts it"
+            : a.action;
+        ob.appendChild(el("li", { text: line }));
+      });
+      nodes.push(ob);
+    }
     nodes.push(changesView(d.changes));
     return notice("ok", nodes);
   }

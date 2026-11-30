@@ -162,11 +162,34 @@ func TestFormatUndo(t *testing.T) {
 			{Kind: ConflictLaterEvent, Table: "customers", RowID: 1, Explanation: "change_log #4: ... undo inbox #3 first"},
 			{Kind: ConflictVersion, Table: "customers", RowID: 1, Explanation: "row_version is 5 ...: changed outside RelayGuard"},
 		}}
+	withOutbox := done
+	withOutbox.Outbox = []OutboxAction{
+		{OutboxID: 4, Kind: "welcome_email", FromStatus: "pending", Action: OutboxCancelled},
+		{OutboxID: 5, Kind: "receipt_email", FromStatus: "sent", Action: OutboxCompensated, UndoNoticeID: 12},
+		{OutboxID: 6, Kind: "receipt_email", FromStatus: "dead", Action: OutboxCompensated, UndoNoticeID: 13},
+	}
+	inFlight := UndoResult{InboxID: 9, EventID: "evt_9", EventType: "invoice.paid", Status: "done", Generation: 0,
+		Outcome: UndoRefused, ActionID: 7,
+		Reason: "outbox message #5 (receipt_email) " + OutboxInFlightPhrase + " (attempt 1); undo after it is sent or dead"}
 	cases := []struct {
 		name string
 		r    UndoResult
 		want string
 	}{
+		{"done with cancelled and retracted outbox", withOutbox, `UNDO inbox 9 (evt_9, customer.created): done, audit action #5
+was: status done, generation 0; now: status undone
+reverted 1 change(s), newest first:
+  1. ` + changeLine(done.Changes[0]) + `
+warning: customer cus_x (id 1) was deleted: ...
+outbox: 3 message(s):
+  - outbox #4 (welcome_email, was pending): cancelled, nothing was sent
+  - outbox #5 (receipt_email, was sent): compensated, undo_notice #12 retracts it
+  - outbox #6 (receipt_email, was dead): compensated, undo_notice #13 retracts it
+`},
+		{"refused in flight", inFlight, `UNDO inbox 9 (evt_9, invoice.paid): refused, audit action #7
+was: status done, generation 0
+refused: outbox message #5 (receipt_email) has a delivery attempt in progress or scheduled (attempt 1); undo after it is sent or dead (nothing changed; the refusal is audited)
+`},
 		{"done", done, `UNDO inbox 9 (evt_9, customer.created): done, audit action #5
 was: status done, generation 0; now: status undone
 reverted 1 change(s), newest first:

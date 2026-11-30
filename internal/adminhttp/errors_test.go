@@ -158,8 +158,8 @@ func TestDTOWireShape(t *testing.T) {
 	}
 	un := asMap(toUndo(admin.UndoResult{}))
 	keys(un, "inbox_id", "event_id", "event_type", "status", "generation", "outcome", "reason",
-		"action_id", "changes", "conflicts", "warnings")
-	for _, k := range []string{"changes", "conflicts", "warnings"} {
+		"action_id", "changes", "conflicts", "warnings", "outbox")
+	for _, k := range []string{"changes", "conflicts", "warnings", "outbox"} {
 		if a, ok := un[k].([]any); !ok || len(a) != 0 {
 			t.Errorf("empty undo %s = %#v, want []", k, un[k])
 		}

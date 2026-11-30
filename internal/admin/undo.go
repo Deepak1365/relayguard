@@ -18,7 +18,7 @@ import (
 var (
 	// ErrNotUndoable: the event's state does not allow an undo (only done
 	// events with recorded changes, never one already undone), or one of its
-	// outbox messages is being delivered right now. Audited.
+	// outbox messages has a delivery attempt in progress or scheduled. Audited.
 	ErrNotUndoable = errors.New("event cannot be undone")
 	// ErrConflict: rows the event changed were changed again later, by an
 	// event that is not undone or outside RelayGuard. The result lists every
@@ -91,6 +91,14 @@ const (
 	OutboxCancelled   = "cancelled"   // never claimed: withdrawn, nothing was sent
 	OutboxCompensated = "compensated" // sent or dead: an undo_notice retracts it
 )
+
+// OutboxInFlightPhrase is the refusal wording for a pending message that was
+// claimed at least once. Shared by the refusal text and the tests that look
+// for it. It covers both a send in progress (lease held) and a message
+// waiting for retry backoff, which is why it does not say "being delivered".
+// With attempts at the limit, the next claim dead-letters it instead of
+// sending; the operator's next step (wait until sent or dead) is the same.
+const OutboxInFlightPhrase = "has a delivery attempt in progress or scheduled"
 
 // OutboxAction is what an undo did with one original outbox message.
 type OutboxAction struct {
@@ -419,8 +427,8 @@ func planOutbox(originals []originalMessage) ([]OutboxAction, string, error) {
 		case m.status == "pending" && m.attempts == 0:
 			a.Action = OutboxCancelled
 		case m.status == "pending":
-			return nil, fmt.Sprintf("outbox message #%d (%s) is being delivered (attempt %d); undo after it is sent or dead",
-				m.row.ID, m.row.Kind, m.attempts), nil
+			return nil, fmt.Sprintf("outbox message #%d (%s) %s (attempt %d); undo after it is sent or dead",
+				m.row.ID, m.row.Kind, OutboxInFlightPhrase, m.attempts), nil
 		case m.status == "sent" || m.status == "dead":
 			a.Action = OutboxCompensated
 		default:

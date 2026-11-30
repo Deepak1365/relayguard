@@ -900,7 +900,31 @@ main level with origin. This Status edit is committed with 7a (step 7's first co
   (plan mutation wording; comment why a cancelled undo_notice is unreachable, undo.go:377; afterSink call-site
   comment). gofmt/vet/test/build ok after the nits (comments only, smokes still valid). For UC-f: say -undo-all tables
   gained the 3 columns from UC-c; retractions_unmatched only unit/DB covered, > 0 only on a seed with outbox_dead.
-  NEXT: commit UC-c (user OK) -> push 0437677 + UC-c together (user OK) -> watch CI -> tick ROADMAP UC-c -> UC-d.
+  UC-c COMMITTED f1ba8a8 and PUSHED with 0437677 (user OK). CI run 46429938119 success (test 13:35:34Z->13:36:40Z,
+  182 top-level TestDB* PASS, 0 FAIL/SKIP; chaos 13:35:35Z->13:37:59Z): R1 `RESULT target=relayguard seeds=3
+  failing_seeds=0 violations=0 restarts=33 hard_kills=2`, R2 `RESULT target=relayguard seeds=1 failing_seeds=0
+  violations=0 restarts=27 hard_kills=2`, R3 `RESULT target=relayguard seeds=2 failing_seeds=0 violations=0
+  restarts=41 hard_kills=22 outbox_rows=163 raw_deliveries=205 effects=163 duplicates_absorbed=42 relay_restarts=39
+  relay_kills=9`, R4 `RESULT target=relayguard seeds=8 failing_seeds=0 violations=0 restarts=71 hard_kills=30
+  workers=3`, N1 `RESULT target=naive seeds=3 failing_seeds=3 violations=61 restarts=37 hard_kills=2`, all GATE PASS
+  (log: scratchpad of session 5c771644-..., run_46429938119.log, not evidence). ROADMAP UC-c ticked.
+  UC-d (session 29, user OK to start): IMPLEMENTED (sonnet): FormatUndo outbox block + in-flight refusal; undoDTO.outbox
+  always [] (outboxActions); refusal phrase admin.OutboxInFlightPhrase "has a delivery attempt in progress or
+  scheduled" (UC-b r1 nit); app.js undo notice lists outcomes (el() only); TestFormatUndo 2 cases,
+  TestDBUndoInFlight409 (new), TestDBWireKeysOnRealResponses + TestDTOWireShape extended. Mutations: DTO drops outbox
+  -> errors_test.go:164 + handlers_db_test.go:589; outboxActions nil -> errors_test.go:164 + :608. Light review (Opus)
+  APPROVED; 3 nits done by the lead (undo.go attempts-at-limit comment; OutboxActionLine -> unexported
+  outboxActionLine; TestDBUndoInFlight409 null-vs-[] comment); plan note updated. Reviewer answers: keep
+  undo_notice_id omitempty; CLI/UI separate wording ok; UI branch untested (Q12) -> list as untested UI in UC-f
+  limitations. /verify after the nits: vet/gofmt ok, test 17 pkgs ok, build ok, reset-data + db-test 183 top-level
+  TestDB* PASS 0 FAIL 0 SKIP (scratchpad of session 5c771644-..., ucd_v_dbtest.txt); chaos not run (no cmd/chaos,
+  internal/sim or behaviour change in the worker/relay path; undo.go change is the refusal text only).
+  Handoff (2026-11-30, session 29): UC-d NOT committed. Uncommitted: internal/admin/{undo.go,format.go,format_test.go,
+  undo_outbox_db_test.go}, internal/adminhttp/{dto.go,errors_test.go,handlers_db_test.go,static/app.js},
+  docs/undo-compensation-plan.md (UC-d note), docs/ROADMAP.md (UC-c tick), CLAUDE.md. No agents or project processes
+  running; dev DB has db-test leftovers (reset-data before any chaos run). EXACT NEXT STEP: ask the user to commit
+  UC-d (with ROADMAP + CLAUDE.md) and push; watch CI; tick ROADMAP UC-d; then UC-e per the plan (CI R5 + gate
+  self-test + red proof ci-red/uc-nocomp; push and branch delete need the user's OK at the time).
 - Model policy ADOPTED by the user 2026-11-14 (see Token discipline, Agent models). Conserve tokens wherever possible.
 - Incident (2026-11-13): the experiment-runner ran `taskkill /IM python.exe` to kill a stray interactive python it
   started (it said it was the only python.exe). Told the user. Brief runners: never kill by image name.

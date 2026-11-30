@@ -186,7 +186,7 @@ func TestDBUndoRefusesInFlightOutbox(t *testing.T) {
 
 	res, err := Undo(context.Background(), pool, undoReq(inv), Options{})
 	if !errors.Is(err, ErrNotUndoable) || res.Outcome != UndoRefused || res.ActionID == 0 ||
-		!strings.Contains(res.Reason, fmt.Sprintf("outbox message #%d (receipt_email) is being delivered (attempt 1)", origID)) {
+		!strings.Contains(res.Reason, fmt.Sprintf("outbox message #%d (receipt_email) %s (attempt 1)", origID, OutboxInFlightPhrase)) {
 		t.Fatalf("undo with a message in flight: %+v, %v; want ErrNotUndoable naming outbox #%d", res, err, origID)
 	}
 	if res.Outbox != nil {
@@ -361,7 +361,7 @@ func TestDBUndoWaitsForRelayClaim(t *testing.T) {
 		t.Error("the undo never waited on the outbox row lock held by the claim")
 	}
 	if !errors.Is(o.err, ErrNotUndoable) || o.res.Outcome != UndoRefused ||
-		!strings.Contains(o.res.Reason, fmt.Sprintf("outbox message #%d (receipt_email) is being delivered (attempt 1)", origID)) {
+		!strings.Contains(o.res.Reason, fmt.Sprintf("outbox message #%d (receipt_email) %s (attempt 1)", origID, OutboxInFlightPhrase)) {
 		t.Fatalf("undo after the claim committed: %+v, %v; want ErrNotUndoable in flight", o.res, o.err)
 	}
 	rows := dbtest.Outbox(t, pool)

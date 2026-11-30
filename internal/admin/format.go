@@ -117,6 +117,12 @@ func FormatUndo(r UndoResult) string {
 		for _, w := range r.Warnings {
 			fmt.Fprintf(&b, "warning: %s\n", w)
 		}
+		if len(r.Outbox) > 0 {
+			fmt.Fprintf(&b, "outbox: %d message(s):\n", len(r.Outbox))
+			for _, a := range r.Outbox {
+				fmt.Fprintf(&b, "  - %s\n", outboxActionLine(a))
+			}
+		}
 	case UndoRefused:
 		fmt.Fprintf(&b, "was: status %s, generation %d\n", r.Status, r.Generation)
 		fmt.Fprintf(&b, "refused: %s (nothing changed; the refusal is audited)\n", r.Reason)
@@ -125,6 +131,18 @@ func FormatUndo(r UndoResult) string {
 		}
 	}
 	return b.String()
+}
+
+// outboxActionLine says in one line what an undo did with one outbox message.
+// Used by FormatUndo; the web UI words the same facts from the JSON keys.
+func outboxActionLine(a OutboxAction) string {
+	switch a.Action {
+	case OutboxCancelled:
+		return fmt.Sprintf("outbox #%d (%s, was %s): cancelled, nothing was sent", a.OutboxID, a.Kind, a.FromStatus)
+	case OutboxCompensated:
+		return fmt.Sprintf("outbox #%d (%s, was %s): compensated, undo_notice #%d retracts it", a.OutboxID, a.Kind, a.FromStatus, a.UndoNoticeID)
+	}
+	return fmt.Sprintf("outbox #%d (%s, was %s): %s", a.OutboxID, a.Kind, a.FromStatus, a.Action)
 }
 
 // wasGeneration is the generation before the request: a done replay raised
