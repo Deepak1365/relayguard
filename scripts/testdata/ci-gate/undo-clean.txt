@@ -1,0 +1,9 @@
+SYNTHETIC test data for scripts/ci-chaos-gate-test.sh, not a real run
+target=relayguard seeds=1-2 customers=20 dup=0.20 reorder=10 poison=0 crash-rate=0.10 kill-interval=2s supervise="bin/worker" outbox=on undo-all=newest
+---
+    undo: mode=newest undone=80 refusals=0 passes=1 probes=160 violations=0
+    compensation: retractions=80 cancellations=0 retractions_unmatched=0
+    undo: mode=newest undone=81 refusals=0 passes=1 probes=162 violations=0
+    compensation: retractions=81 cancellations=0 retractions_unmatched=0
+RESULT target=relayguard seeds=2 failing_seeds=0 violations=0 restarts=30 hard_kills=3 undone=161 undo_refusals=0 undo_skipped=0 compensations=161 cancellations=0 retractions_unmatched=0 outbox_rows=161 raw_deliveries=200 effects=161 duplicates_absorbed=39 relay_restarts=35 relay_kills=4
+wrote ci-out/relayguard-undo.md

@@ -56,6 +56,16 @@ expect fail "required outbox field missing (relay_restarts)" clean 2 0 "$d/outbo
 expect fail "required field duplicated (duplicates_absorbed)" clean 2 0 "$d/outbox-dup-field.txt" $outbox_req
 # shellcheck disable=SC2086
 expect fail "required field non-numeric (effects=n/a)" clean 2 0 "$d/outbox-nonnumeric.txt" $outbox_req
+# R5 (undo compensation): undone and compensations present, cancellations=0.
+undo_req="undone compensations cancellations=0"
+# shellcheck disable=SC2086
+expect pass "undo run with all required undo fields" clean 2 0 "$d/undo-clean.txt" $undo_req
+# shellcheck disable=SC2086
+expect fail "required undo field missing (compensations)" clean 2 0 "$d/undo-missing-comp.txt" $undo_req
+# shellcheck disable=SC2086
+expect fail "cancellations=1 when cancellations=0 required" clean 2 0 "$d/undo-cancelled.txt" $undo_req
+# shellcheck disable=SC2086
+expect fail "plain outbox run lacks the undo fields" clean 2 0 "$d/outbox-clean.txt" $undo_req
 expect fail "plain run lacks the outbox fields"      clean 3 0 "$d/clean-pass.txt" outbox_rows
 expect pass "workers=3 required and present"         clean 2 0 "$d/workers-clean.txt" workers=3
 expect fail "workers=2 when workers=3 required"      clean 2 0 "$d/workers-two.txt" workers=3

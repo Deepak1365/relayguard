@@ -925,6 +925,25 @@ main level with origin. This Status edit is committed with 7a (step 7's first co
   running; dev DB has db-test leftovers (reset-data before any chaos run). EXACT NEXT STEP: ask the user to commit
   UC-d (with ROADMAP + CLAUDE.md) and push; watch CI; tick ROADMAP UC-d; then UC-e per the plan (CI R5 + gate
   self-test + red proof ci-red/uc-nocomp; push and branch delete need the user's OK at the time).
+  UC-d COMMITTED c04f7c2 and PUSHED (user OK). CI run 46436367394 success (test 14:12:26Z->14:13:28Z, 183 top-level
+  TestDB* PASS, 0 FAIL/SKIP; chaos ->14:14:45Z): R1 `RESULT target=relayguard seeds=3 failing_seeds=0 violations=0
+  restarts=33 hard_kills=2`, R2 `RESULT target=relayguard seeds=1 failing_seeds=0 violations=0 restarts=28
+  hard_kills=3`, R3 `RESULT target=relayguard seeds=2 failing_seeds=0 violations=0 restarts=39 hard_kills=20
+  outbox_rows=163 raw_deliveries=205 effects=163 duplicates_absorbed=42 relay_restarts=39 relay_kills=9`, R4 `RESULT
+  target=relayguard seeds=8 failing_seeds=0 violations=0 restarts=72 hard_kills=28 workers=3`, N1 `RESULT
+  target=naive seeds=3 failing_seeds=3 violations=61 restarts=37 hard_kills=2`, all GATE PASS (log: scratchpad of
+  session 5c771644-..., run_46436367394.log, not evidence). ROADMAP UC-d ticked (uncommitted, goes with UC-e).
+  EXACT NEXT STEP: UC-e per docs/undo-compensation-plan.md "### UC-e".
+  2026-11-30 (session 30): UC-e DONE by the lead (uncommitted): ci.yml R5 (R3 flags + -undo-all newest, -out
+  ci-out/relayguard-undo.md, gate `clean 2 ... undone compensations cancellations=0`) placed AFTER R4, before the
+  receiver stop (reviewer should-fix: a red R5 still shows R1-R4); 3 SYNTHETIC canned logs undo-{clean,missing-comp,
+  cancelled}.txt + 4 self-test cases, self-test 41/41 (was 37). Local R5 exact CI flags (scratchpad of session
+  0962acd3-..., uce_r5.txt, not evidence): `RESULT target=relayguard seeds=2 failing_seeds=0 violations=0 restarts=48
+  hard_kills=29 undone=163 undo_refusals=0 undo_skipped=0 compensations=163 cancellations=0 retractions_unmatched=0
+  outbox_rows=163 raw_deliveries=206 effects=163 duplicates_absorbed=43 relay_restarts=64 relay_kills=11`, GATE PASS.
+  Light review (Opus) APPROVED; should-fix (order) + nits 1, 2, 4 (comment wording, canned numbers) applied; nit 3
+  (more required fields) skipped: redundant. /verify: test 17 pkgs ok, build ok; no .go change. Red-proof mutation
+  for ci-red/uc-nocomp: empty the `case OutboxCompensated:` arm in internal/admin/undo.go:465-471.
 - Model policy ADOPTED by the user 2026-11-14 (see Token discipline, Agent models). Conserve tokens wherever possible.
 - Incident (2026-11-13): the experiment-runner ran `taskkill /IM python.exe` to kill a stray interactive python it
   started (it said it was the only python.exe). Told the user. Brief runners: never kill by image name.

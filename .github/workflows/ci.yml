@@ -175,6 +175,22 @@ jobs:
           code=${PIPESTATUS[0]}
           # workers=3 is required so a run that fell back to one worker cannot pass.
           bash scripts/ci-chaos-gate.sh clean 8 "$code" ci-out/relayguard-workers.log workers=3
+      # Undo compensation: R3's command plus -undo-all newest. After the forward
+      # checks every applied event is undone; the compensation rules
+      # (CheckCompensation) require exactly one undo_notice retraction at the sink
+      # for each undone event whose message was sent. undone and compensations
+      # (undo_notice rows enqueued) must be present so a run that silently lost
+      # -undo-all cannot pass. If the forward outbox wait times out, the undo phase
+      # is skipped and the seed fails (undo_skipped); otherwise no original is still
+      # unclaimed, so cancellations must be 0. Without -outbox every undo cancels
+      # instead, so this also catches a lost -outbox. Needs the receiver; runs after
+      # R4 so a red R5 still shows R1-R4.
+      - name: R5 undo compensation run (RelayGuard + relay + undo-all, must be clean)
+        run: |
+          set +e
+          ./bin/chaos -target relayguard -seeds 1-2 -outbox -supervise bin/worker -supervise-relay bin/relay -dup 0.2 -reorder 10 -crash-rate 0.1 -kill-interval 2s -relay-crash-rate 0.05 -relay-kill-interval 5s -lease 1s -sink-lost-ack-rate 0.1 -sink-fail-rate 0.1 -undo-all newest -v -out ci-out/relayguard-undo.md 2>&1 | tee ci-out/relayguard-undo.log
+          code=${PIPESTATUS[0]}
+          bash scripts/ci-chaos-gate.sh clean 2 "$code" ci-out/relayguard-undo.log undone compensations cancellations=0
       # Both receivers use port 8080, so the RelayGuard one must be gone first.
       - name: Stop RelayGuard receiver
         run: |
