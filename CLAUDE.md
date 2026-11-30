@@ -944,6 +944,27 @@ main level with origin. This Status edit is committed with 7a (step 7's first co
   Light review (Opus) APPROVED; should-fix (order) + nits 1, 2, 4 (comment wording, canned numbers) applied; nit 3
   (more required fields) skipped: redundant. /verify: test 17 pkgs ok, build ok; no .go change. Red-proof mutation
   for ci-red/uc-nocomp: empty the `case OutboxCompensated:` arm in internal/admin/undo.go:465-471.
+  UC-e COMMITTED 26c8123 and PUSHED (user OK). CI run 46450149540 success (test 15:25:31Z->15:26:29Z, 183 top-level
+  TestDB* PASS, 0 FAIL/SKIP; chaos ->15:28:39Z): R1 `RESULT target=relayguard seeds=3 failing_seeds=0 violations=0
+  restarts=32 hard_kills=2`, R2 seeds=1 0 viol, R3 `RESULT target=relayguard seeds=2 failing_seeds=0 violations=0
+  restarts=39 hard_kills=20 outbox_rows=163 raw_deliveries=205 effects=163 duplicates_absorbed=42 relay_restarts=39
+  relay_kills=9`, R4 `RESULT target=relayguard seeds=8 failing_seeds=0 violations=0 restarts=53 hard_kills=15
+  workers=3`, R5 `RESULT target=relayguard seeds=2 failing_seeds=0 violations=0 restarts=40 hard_kills=21 undone=163
+  undo_refusals=0 undo_skipped=0 compensations=163 cancellations=0 retractions_unmatched=0 outbox_rows=163
+  raw_deliveries=206 effects=163 duplicates_absorbed=43 relay_restarts=63 relay_kills=8` + `required fields ok:
+  undone=163 compensations=163 cancellations=0`, N1 `RESULT target=naive seeds=3 failing_seeds=3 violations=61
+  restarts=37 hard_kills=2`, all GATE PASS. Red proof ci-red/uc-nocomp ccb0d05 (arm replaced by
+  `_, _, _ = w, eventID, originals`) run 46450217901 failure, both jobs, caught in 1 of 1 attempts: R1-R4 GATE PASS,
+  R5 `RESULT target=relayguard seeds=2 failing_seeds=2 violations=326 restarts=41 hard_kills=22 undone=163
+  undo_refusals=0 undo_skipped=0 compensations=0 cancellations=0 retractions_unmatched=0 outbox_rows=163
+  raw_deliveries=205 effects=163 duplicates_absorbed=42 relay_restarts=39 relay_kills=9`, kinds seed 1
+  effect_missing=81 outbox_missing=81, seed 2 effect_missing=82 outbox_missing=82, `GATE FAIL (clean): chaos exit
+  code was 1, expected 0`; N1 not run. Test job: 5 top-level TestDB* FAIL (178 PASS): internal/admin
+  TestDBUndoRetractsSent, TestDBUndoRetractsDead, TestDBUndoTwiceNoSecondRetraction; internal/sim TestDBGuardedUndo,
+  TestDBCheckCompensationRealUndo. Logs: scratchpad of session 0962acd3-..., run_46450149540.log /
+  run_46450217901.log (not evidence). Branch DELETED local + origin. ROADMAP UC-e ticked. UC-e DONE. This Status +
+  tick are uncommitted (go with UC-f). EXACT NEXT STEP: UC-f per docs/undo-compensation-plan.md "### UC-f"
+  (experiment-runner sonnet from a clean tree: commit this Status first so the tree is clean).
 - Model policy ADOPTED by the user 2026-11-14 (see Token discipline, Agent models). Conserve tokens wherever possible.
 - Incident (2026-11-13): the experiment-runner ran `taskkill /IM python.exe` to kill a stray interactive python it
   started (it said it was the only python.exe). Told the user. Brief runners: never kill by image name.

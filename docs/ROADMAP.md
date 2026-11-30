@@ -113,5 +113,5 @@ Each phase is done only when its acceptance criteria are met AND the evidence is
     - [x] UC-b: undo cancels / refuses / retracts (implementer Opus; pushed together with UC-c)
     - [x] UC-c: checker + harness (CheckCompensation, narrowed GuardedUndo; implementer Opus)
     - [x] UC-d: CLI, HTTP, UI surface
-    - [ ] UC-e: CI step R5 + red proof ci-red/uc-nocomp
+    - [x] UC-e: CI step R5 + red proof ci-red/uc-nocomp
     - [ ] UC-f: evidence U1-U3, results doc, decision 0011, README, interview notes
