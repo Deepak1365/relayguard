@@ -153,6 +153,9 @@ So every wait ends.
   - `effect_duplicate`, `effect_unexpected`, `effect_key_mismatch`.
 - **New kinds.** Each has its own negative control, because rules that report the same kind mask each other.
   - `outbox_bad_cancel`: a cancelled row whose event is not undone, or which has a retraction.
+  - `outbox_not_compensated` (added in the UC-c review): an original row of an undone event that is still `pending`.
+    Undo must cancel it (attempts 0) or refuse (attempts > 0), so the state is never valid after an undo. Without
+    this rule, a run with no relay where undo skipped the cancel reported 0 violations.
   - `outbox_bad_retraction`: `retracts_id` does not point at the same event's original, or the payload's
     `retracts_key` differs from that row's key.
   - `effect_after_cancel`: the sink holds an effect under a cancelled row's key, meaning the cancel lost a race. This
@@ -167,10 +170,12 @@ So every wait ends.
     the phase;
   - new rows must be `undo_notice`;
   - the effects before the phase must be a prefix of the effects after it, and every new effect must be an
-    `undo_notice`.
+    `undo_notice`; the same holds for sink conflicts (a new conflict must be on an `undo_notice` key).
 - **Chaos.** After the undo step with `-outbox`: `WaitOutboxIdle` again, snapshot the sink, then run a new
   `CheckCompensation` that applies only the retraction and cancel rules, so forward violations are not counted twice.
-  Without `-outbox`, only the DB rules run.
+  Without `-outbox`, only the DB rules run. (As built: the wait is inside the guarded step, `CheckCompensation` gets
+  the guard's own after-snapshot, and the phase is skipped with `undo_skipped` when the forward outbox wait timed
+  out; see the UC-c implementation note.)
 - **RESULT undo suffix** gains ` compensations=N cancellations=M retractions_unmatched=K`.
 - **Predictions:**
   - with `-outbox` and an idle relay, every done event has a sent or dead original, so `compensations == undone` and
@@ -314,6 +319,37 @@ So every wait ends.
     `outbox_missing` > 0. Restore, then `cmp`.
 - Regression: R1 1-3, R3 1-3, N1 naive 1-3 (still violations, unchanged rules). `reset-data` before `db-test`.
   `db-test` is mandatory because DB tests call the changed checker (lesson from the FP-b CI failure).
+- UC-c implementation note (2026-11-30):
+  - Choices beyond the plan:
+    - The second `WaitOutboxIdle` runs inside the `GuardedUndo` step, so the guard's after-snapshot is taken when the
+      relay is idle again. `GuardedUndo` returns that sink snapshot, and `cmd/chaos` passes it to `CheckCompensation`,
+      so both judge the same sink state (review r1 S2).
+    - The phase is skipped with `undo_skipped` (subject `outbox`) when the forward `WaitOutboxIdle` timed out, like
+      the existing inbox skip. A moving relay would otherwise show as `undo_outbox_changed`, and since that kind
+      reports only the first difference, it could hide a real undo fault (review r1 S3). Pinned by
+      `TestUndoAllSkipOutboxPending` (no DB needed).
+    - New kind `outbox_not_compensated` (review r1 B1): an original of an undone event still `pending`. It is a
+      separate kind, not an `outbox_bad_cancel` sub-case: bad_cancel judges a cancel that happened, while this judges
+      a cancel or refusal that did not happen, on a different row state. Keeping them apart gives each its own
+      control. The rule ignores `delivery`.
+    - An `effect_unexpected` with the reason "no sent or dead original of this event to retract" covers a retraction
+      effect for an undone event whose original was cancelled; `unexpectedReason` alone allows it.
+    - `retractions_unmatched` counts only retractions whose original is `sent` or `dead` (review r1 N4).
+    - The guard also compares sink conflicts. Before must be a prefix of after, and a new conflict must be on an
+      `undo_notice` key. Without this, a forward key that first conflicted during the phase would be judged by
+      nobody (review r1 N2).
+    - `-out` tables of `-undo-all` runs get per-seed Retractions / Cancellations / Unmatched columns (review r1 Q1).
+      The `-undo-all` header line names the compensation rules. The console prints a per-seed `compensation:` line.
+  - Proof for B1 (scratchpad, not evidence): `undo.go` was mutated to skip the cancel (`WHERE id = $1 AND false`)
+    and chaos ran with the no-outbox flags, seed 1, `-undo-all newest`. Before the rule: `failing_seeds=0
+    violations=0 ... undone=80 ... cancellations=0`. With the rule: `failing_seeds=1 violations=81 ... undone=81`,
+    all of kind `outbox_not_compensated`. `undo.go` was restored (`git diff --quiet`).
+  - Mutations, each failing a named test: drop not_compensated (`outbox_check_test.go:570`, 2 subtests); drop the
+    no-original branch (:570); drop the no-message reason (:593); unmatched for any original (:572); conflicts not
+    compared (:380); guard returns the before sink snapshot (`outbox_check_db_test.go:368`); outbox pending ignored in
+    `undoAllSkip` (`cmd/chaos/main_test.go:142`); re-run of the four plan mutations: want never filled (:570 and
+    `outbox_check_db_test.go:462`), allowedCancel only Rest (:380 and db :387), order rule off (:570), no
+    effect_after_cancel (:570).
 
 ### UC-d: CLI, HTTP and UI surface (implementer sonnet; reviewer Opus, light)
 - `FormatUndo`, `undoDTO.outbox`, the UI notice text in `internal/adminhttp/static/app.js`.

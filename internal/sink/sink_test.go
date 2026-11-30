@@ -204,3 +204,23 @@ func TestOnlyPost(t *testing.T) {
 		t.Fatalf("GET: status %d, deliveries %d", rec.Code, len(s.Snapshot().Deliveries))
 	}
 }
+
+// An undo_notice (undo compensation, plan D6) is attributed like any other
+// message: by the body's event_id and kind, as (event, undo_notice), not as
+// the kind it retracts, which its body also names (retracts_kind). The body
+// is the shape outbox.Writer.EnqueueRetraction stores. No sink code exists
+// for it; this pins that none is needed.
+func TestUndoNoticeIsAttributedAsUndoNotice(t *testing.T) {
+	s := New(Config{})
+	body := `{"to":"a@x","event_id":"evt_1","kind":"undo_notice","retracts_key":"rg:stripe:evt_1:welcome_email","retracts_kind":"welcome_email"}`
+	if code := post(t, s, "rg:stripe:evt_1:undo_notice", body); code != http.StatusOK {
+		t.Fatalf("status %d, want 200", code)
+	}
+	snap := s.Snapshot()
+	if len(snap.Effects) != 1 || snap.Effects[0].EventID != "evt_1" || snap.Effects[0].Kind != "undo_notice" {
+		t.Fatalf("effects %+v, want one evt_1/undo_notice", snap.Effects)
+	}
+	if d := snap.Deliveries[0]; d.EventID != "evt_1" || d.Kind != "undo_notice" {
+		t.Fatalf("delivery %+v, want evt_1/undo_notice", d)
+	}
+}

@@ -219,9 +219,10 @@ func TestDBCheckOutboxSinkSide(t *testing.T) {
 		"effect_key_mismatch key rg:random:1")
 }
 
-// Undo must leave the outbox alone: a real admin.Undo between two snapshots
-// changes nothing; the negative controls change a row's payload and delete a
-// row, and the compare must see each.
+// Undo may change the outbox only by compensation: a real admin.Undo between
+// two snapshots (it cancels a never-claimed notice) is clean; the negative
+// controls, each against a fresh baseline, change a row's payload and delete
+// a row, and the compare must see each.
 func TestDBOutboxSnapshotAroundUndo(t *testing.T) {
 	pool := dbtest.Pool(t)
 	ctx := context.Background()
@@ -250,11 +251,13 @@ func TestDBOutboxSnapshotAroundUndo(t *testing.T) {
 	if _, err := admin.Undo(ctx, pool, admin.UndoRequest{InboxID: subU, Actor: "dbtest", Reason: "outbox snapshot"}, admin.Options{}); err != nil {
 		t.Fatalf("undo: %v", err)
 	}
-	// UC-b (docs/undo-compensation-plan.md): undo now cancels sub_u's pending,
-	// never-claimed notice, and this comparison does not yet allow that; UC-c
-	// narrows it, and this expectation goes back to clean. Until then it is
-	// the plan's known red window for -undo-all.
-	wantViolations(t, CompareOutboxSnapshots(before, snap()), "undo_outbox_changed outbox")
+	// Undo cancels sub_u's pending, never-claimed notice (UC-b): the one change
+	// the narrowed comparison allows (UC-c), so this is clean again.
+	after := snap()
+	if got := after.Rows[len(after.Rows)-1]; got.Status != outbox.StatusCancelled {
+		t.Fatalf("sub_u's notice after undo: %+v, want cancelled", got)
+	}
+	wantViolations(t, CompareOutboxSnapshots(before, after))
 
 	// The controls below compare against the post-undo state, so each one
 	// still proves on its own that the comparison sees the change.
@@ -268,7 +271,7 @@ func TestDBOutboxSnapshotAroundUndo(t *testing.T) {
 	// fails only if the delete itself goes unnoticed.
 	before = snap()
 	mustExec(t, pool, `DELETE FROM outbox WHERE idempotency_key = $1`, keyOf("us", "cus", "welcome_email"))
-	after := snap()
+	after = snap()
 	if len(after.Rows) != 3 {
 		t.Fatalf("rows after delete %d, want 3", len(after.Rows))
 	}
@@ -306,29 +309,86 @@ func TestDBWaitOutboxIdle(t *testing.T) {
 	}
 }
 
+// sendRow marks one outbox row sent after delivering its stored message to
+// s, as a relay would on its first attempt.
+func sendRow(t *testing.T, pool *pgxpool.Pool, s *sink.Sink, key string) {
+	t.Helper()
+	var payload string
+	if err := pool.QueryRow(context.Background(), `SELECT payload::text FROM outbox WHERE idempotency_key = $1`, key).Scan(&payload); err != nil {
+		t.Fatalf("payload of %s: %v", key, err)
+	}
+	if code := deliver(t, s, key, payload); code != http.StatusOK {
+		t.Fatalf("deliver %s: %d", key, code)
+	}
+	mustExec(t, pool, `UPDATE outbox SET status = 'sent', sent_at = now(), attempts = attempts + 1 WHERE idempotency_key = $1`, key)
+}
+
 // GuardedUndo is the one place that snapshots around the undo phase, so the
-// compare call inside it must be pinned: a no-op step is clean, and a step
-// that changes an outbox row (or, with an effects function, a sink effect)
-// must come out as undo_outbox_changed. Without this a deleted compare call
-// would fail no test.
+// compare call inside it must be pinned: a no-op step is clean; real undos
+// that cancel a never-claimed row and retract a sent one (with the
+// retraction delivered) are clean; any other change to an original row, or a
+// new effect that is not a retraction, must come out as undo_outbox_changed.
+// Without this a deleted compare call would fail no test.
 func TestDBGuardedUndo(t *testing.T) {
 	pool := dbtest.Pool(t)
 	ctx := context.Background()
 	history(t, pool, "gu")
 	s := sink.New(sink.Config{})
-	for _, m := range storedMessages(t, pool, "gu") {
-		deliver(t, s, m[0], m[1])
-	}
+	// cus and sub_c are sent and delivered; inv and sub_u stay pending,
+	// never claimed.
+	sendRow(t, pool, s, keyOf("gu", "cus", "welcome_email"))
+	sendRow(t, pool, s, keyOf("gu", "sub_c", "subscription_notice"))
 	effects := func() *sink.Snapshot { ss := s.Snapshot(); return &ss }
 	sc := testScope("gu")
 
-	v, err := guardedUndo(ctx, pool, sc, effects, func() error { return nil })
+	v, _, err := guardedUndo(ctx, pool, sc, effects, func() error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantViolations(t, v)
 
-	v, err = guardedUndo(ctx, pool, sc, nil, func() error {
+	// The allowed changes: sub_u's notice cancelled, sub_c's retracted, and
+	// the retraction delivered and marked sent inside the phase. The returned
+	// sink snapshot must be the one the "after" comparison used (the second
+	// effects call), not the first one and not a later one: cmd/chaos hands it
+	// to CheckCompensation (S2).
+	var taken []*sink.Snapshot
+	recording := func() *sink.Snapshot { p := effects(); taken = append(taken, p); return p }
+	v, afterSink, err := guardedUndo(ctx, pool, sc, recording, func() error {
+		mustUndo(t, pool, inboxIDOf(t, pool, "gu_sub_u"))
+		mustUndo(t, pool, inboxIDOf(t, pool, "gu_sub_c"))
+		sendRow(t, pool, s, keyOf("gu", "sub_c", outbox.KindUndoNotice))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantViolations(t, v)
+	if len(taken) != 2 || afterSink != taken[1] {
+		t.Fatalf("guardedUndo returned sink snapshot %p, want the after snapshot (calls %v)", afterSink, taken)
+	}
+	if n := len(afterSink.Effects); n != 3 || afterSink.Effects[2].Kind != outbox.KindUndoNotice {
+		t.Fatalf("after snapshot has %d effects, want 3 ending in the retraction delivered inside the step", n)
+	}
+	if _, none, err := guardedUndo(ctx, pool, sc, nil, func() error { return nil }); err != nil || none != nil {
+		t.Fatalf("without a sink: snapshot %v, err %v; want nil, nil", none, err)
+	}
+
+	// Status-only changes to an original of an event that is still done:
+	// a cancel, and pending -> dead. Neither is the allowed cancel.
+	for _, st := range []string{outbox.StatusCancelled, "dead"} {
+		v, _, err = guardedUndo(ctx, pool, sc, nil, func() error {
+			mustExec(t, pool, `UPDATE outbox SET status = $2 WHERE idempotency_key = $1`, keyOf("gu", "inv", "receipt_email"), st)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantViolations(t, v, "undo_outbox_changed outbox")
+		mustExec(t, pool, `UPDATE outbox SET status = 'pending' WHERE idempotency_key = $1`, keyOf("gu", "inv", "receipt_email"))
+	}
+
+	v, _, err = guardedUndo(ctx, pool, sc, nil, func() error {
 		mustExec(t, pool, `UPDATE outbox SET payload = payload || '{"x":1}' WHERE idempotency_key = $1`,
 			keyOf("gu", "sub_u", "subscription_notice"))
 		return nil
@@ -338,7 +398,7 @@ func TestDBGuardedUndo(t *testing.T) {
 	}
 	wantViolations(t, v, "undo_outbox_changed outbox")
 
-	v, err = guardedUndo(ctx, pool, sc, effects, func() error {
+	v, _, err = guardedUndo(ctx, pool, sc, effects, func() error {
 		deliver(t, s, "rg:other:1", `{"to":"x","event_id":"e","kind":"welcome_email"}`)
 		return nil
 	})
@@ -348,9 +408,85 @@ func TestDBGuardedUndo(t *testing.T) {
 	wantViolations(t, v, "undo_outbox_changed sink")
 
 	// A failing step is returned, not judged.
-	if _, err := guardedUndo(ctx, pool, sc, nil, func() error { return context.Canceled }); err == nil {
+	if _, _, err := guardedUndo(ctx, pool, sc, nil, func() error { return context.Canceled }); err == nil {
 		t.Fatal("step error was swallowed")
 	}
+}
+
+// CheckCompensation against what the real admin.Undo writes: one sent
+// original (sub_c), one dead original that still reached the sink (inv: lost
+// ack on the last attempt) and one pending, never-claimed original (sub_u).
+// After undo and delivery of the two retractions the scope is clean, with
+// compensations=2 cancellations=1 retractions_unmatched=0. Controls on the
+// same database state: a sink that never saw the dead original (counted, not
+// judged), and a sink that never got a retraction (effect_missing).
+func TestDBCheckCompensationRealUndo(t *testing.T) {
+	pool := dbtest.Pool(t)
+	ctx := context.Background()
+	history(t, pool, "cc")
+	s := sink.New(sink.Config{})
+	sendRow(t, pool, s, keyOf("cc", "cus", "welcome_email")) // stays done
+	sendRow(t, pool, s, keyOf("cc", "sub_c", "subscription_notice"))
+	invKey := keyOf("cc", "inv", "receipt_email")
+	sendRow(t, pool, s, invKey)
+	mustExec(t, pool, `UPDATE outbox SET status = 'dead', sent_at = NULL, attempts = 8, last_error = 'lost ack' WHERE idempotency_key = $1`, invKey)
+
+	for _, ev := range []string{"sub_u", "sub_c", "inv"} {
+		mustUndo(t, pool, inboxIDOf(t, pool, "cc_"+ev))
+	}
+	// Without a relay or sink: only the DB rules, and the retractions are
+	// still pending (delivery not judged).
+	m, v, err := checkCompensation(ctx, pool, testScope("cc"), expectOutbox(fixtureEvents("cc")), nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantViolations(t, v)
+	if want := (CompensationMeasures{Compensations: 2, Cancellations: 1}); m != want {
+		t.Fatalf("measures before delivery %+v, want %+v", m, want)
+	}
+
+	// The sink as it was before the retractions went out, for the controls.
+	beforeRetractions := s.Snapshot()
+	sendRow(t, pool, s, keyOf("cc", "sub_c", outbox.KindUndoNotice))
+	sendRow(t, pool, s, keyOf("cc", "inv", outbox.KindUndoNotice))
+	run := func(snap sink.Snapshot) (CompensationMeasures, []Violation) {
+		t.Helper()
+		m, v, err := checkCompensation(ctx, pool, testScope("cc"), expectOutbox(fixtureEvents("cc")), &snap, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m, v
+	}
+	full := s.Snapshot()
+	m, v = run(full)
+	wantViolations(t, v)
+	if want := (CompensationMeasures{Compensations: 2, Cancellations: 1}); m != want {
+		t.Fatalf("measures %+v, want %+v", m, want)
+	}
+
+	// Control: the dead receipt never reached the sink.
+	noOrig := full
+	noOrig.Effects = nil
+	for _, e := range full.Effects {
+		if e.Key != invKey {
+			noOrig.Effects = append(noOrig.Effects, e)
+		}
+	}
+	m, v = run(noOrig)
+	wantViolations(t, v)
+	if m.RetractionsUnmatched != 1 {
+		t.Fatalf("retractions_unmatched %d, want 1", m.RetractionsUnmatched)
+	}
+
+	// Control: the sink never got sub_c's retraction (its row says sent).
+	missing := beforeRetractions
+	for _, e := range full.Effects {
+		if e.Key == keyOf("cc", "inv", outbox.KindUndoNotice) {
+			missing.Effects = append(missing.Effects, e)
+		}
+	}
+	_, v = run(missing)
+	wantViolations(t, v, "effect_missing "+evID("cc", "sub_c")+"/undo_notice")
 }
 
 // The realistic path for the generation rule: an invoice that was dead (no

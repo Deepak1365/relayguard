@@ -297,22 +297,346 @@ func TestExpectOutbox(t *testing.T) {
 	}
 }
 
+// The narrowed undo guard (UC-c): one allowed change to an existing row (the
+// cancel), new rows and effects only of kind undo_notice. Synthetic snapshots;
+// each case changes one thing.
 func TestCompareOutboxSnapshots(t *testing.T) {
-	base := OutboxSnapshot{Rows: []string{"r1", "r2"}, Effects: []string{"x"}, HasEffects: true}
-	same := OutboxSnapshot{Rows: []string{"r1", "r2"}, Effects: []string{"x"}, HasEffects: true}
-	wantViolations(t, CompareOutboxSnapshots(base, same))
+	base := func() OutboxSnapshot {
+		return OutboxSnapshot{
+			Rows: []OutboxSnapshotRow{
+				{ID: 1, Kind: outbox.KindWelcomeEmail, Status: "sent", Attempts: 1, InboxStatus: "done", JSON: "r1-sent", Rest: "r1"},
+				{ID: 2, Kind: outbox.KindReceiptEmail, Status: "pending", Attempts: 0, InboxStatus: "done", JSON: "r2-pending", Rest: "r2"},
+			},
+			Effects:    []OutboxSnapshotEntry{{Text: "x", Kind: outbox.KindWelcomeEmail}},
+			HasEffects: true,
+		}
+	}
+	// cancel turns row 2 into a cancel; the event is undone afterwards.
+	cancel := func(s *OutboxSnapshot) {
+		s.Rows[1].Status, s.Rows[1].JSON, s.Rows[1].InboxStatus = outbox.StatusCancelled, "r2-cancelled", "undone"
+	}
+	cases := []struct {
+		name   string
+		change func(s *OutboxSnapshot)
+		before func(s *OutboxSnapshot) // optional change to the baseline
+		want   []string
+	}{
+		{"unchanged", func(s *OutboxSnapshot) {}, nil, nil},
+		{"allowed cancel", cancel, nil, nil},
+		{"cancel, event not undone", func(s *OutboxSnapshot) { cancel(s); s.Rows[1].InboxStatus = "done" }, nil,
+			[]string{"undo_outbox_changed outbox"}},
+		{"cancel with another column changed", func(s *OutboxSnapshot) { cancel(s); s.Rows[1].Rest = "r2 edited" }, nil,
+			[]string{"undo_outbox_changed outbox"}},
+		{"cancel of a claimed row", cancel, func(s *OutboxSnapshot) { s.Rows[1].Attempts = 1 },
+			[]string{"undo_outbox_changed outbox"}},
+		{"cancel of an undo_notice", cancel, func(s *OutboxSnapshot) { s.Rows[1].Kind = outbox.KindUndoNotice },
+			[]string{"undo_outbox_changed outbox"}},
+		{"pending -> sent", func(s *OutboxSnapshot) {
+			s.Rows[1].Status, s.Rows[1].JSON, s.Rows[1].InboxStatus = "sent", "r2-sent", "undone"
+		}, nil, []string{"undo_outbox_changed outbox"}},
+		{"payload edit", func(s *OutboxSnapshot) { s.Rows[0].JSON, s.Rows[0].Rest = "r1-sent x", "r1 x" }, nil,
+			[]string{"undo_outbox_changed outbox"}},
+		{"row gone", func(s *OutboxSnapshot) { s.Rows = s.Rows[:1] }, nil, []string{"undo_outbox_changed outbox"}},
+		{"new undo_notice row (any state)", func(s *OutboxSnapshot) {
+			s.Rows = append(s.Rows, OutboxSnapshotRow{ID: 3, Kind: outbox.KindUndoNotice, Status: "sent", Attempts: 2, JSON: "r3"})
+		}, nil, nil},
+		{"new non-retraction row", func(s *OutboxSnapshot) {
+			s.Rows = append(s.Rows, OutboxSnapshotRow{ID: 3, Kind: outbox.KindWelcomeEmail, Status: "pending", JSON: "r3"})
+		}, nil, []string{"undo_outbox_changed outbox"}},
+		{"new undo_notice effect", func(s *OutboxSnapshot) {
+			s.Effects = append(s.Effects, OutboxSnapshotEntry{Text: "y", Kind: outbox.KindUndoNotice})
+		}, nil, nil},
+		{"new non-retraction effect", func(s *OutboxSnapshot) {
+			s.Effects = append(s.Effects, OutboxSnapshotEntry{Text: "y", Kind: outbox.KindWelcomeEmail})
+		}, nil, []string{"undo_outbox_changed sink"}},
+		{"old effect changed", func(s *OutboxSnapshot) { s.Effects[0].Text = "x2" }, nil, []string{"undo_outbox_changed sink"}},
+		{"old effect gone", func(s *OutboxSnapshot) { s.Effects = nil }, nil, []string{"undo_outbox_changed sink"}},
+		{"new conflict on an undo_notice key", func(s *OutboxSnapshot) {
+			s.Conflicts = append(s.Conflicts, OutboxSnapshotEntry{Text: "c", Kind: outbox.KindUndoNotice})
+		}, nil, nil},
+		// A forward key first conflicting during the phase: CheckOutbox ran
+		// before it and CheckCompensation judges only undo_notice keys, so
+		// only the guard can see it.
+		{"new conflict on a forward key", func(s *OutboxSnapshot) {
+			s.Conflicts = append(s.Conflicts, OutboxSnapshotEntry{Text: "c", Kind: outbox.KindWelcomeEmail})
+		}, nil, []string{"undo_outbox_changed sink"}},
+		{"new conflict on an unparsable key", func(s *OutboxSnapshot) {
+			s.Conflicts = append(s.Conflicts, OutboxSnapshotEntry{Text: "c"})
+		}, nil, []string{"undo_outbox_changed sink"}},
+		{"old conflict gone", func(s *OutboxSnapshot) { s.Conflicts = nil },
+			func(s *OutboxSnapshot) {
+				s.Conflicts = []OutboxSnapshotEntry{{Text: "c0", Kind: outbox.KindWelcomeEmail}}
+			},
+			[]string{"undo_outbox_changed sink"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			before, after := base(), base()
+			if c.before != nil {
+				c.before(&before)
+				c.before(&after)
+			}
+			c.change(&after)
+			wantViolations(t, CompareOutboxSnapshots(before, after), c.want...)
+		})
+	}
+}
 
-	row := same
-	row.Rows = []string{"r1", "r2 changed"}
-	wantViolations(t, CompareOutboxSnapshots(base, row), "undo_outbox_changed outbox")
+// compCanned is a fully compensated undo on top of cannedFacts:
+//
+//	e1 welcome  sent           -> undone, retraction #11 sent
+//	e2 receipt  dead           -> undone, retraction #12 sent (the dead row
+//	                              still reached the sink: lost ack)
+//	e3 notice   pending/0      -> undone, cancelled, no retraction, no effect
+//	e5 notice   sent           -> done, untouched
+//
+// The sink has the originals (seq 1-3) and then the retractions (seq 4-5).
+func compCanned() (outboxFacts, sink.Snapshot) {
+	f := cannedFacts()
+	f.status["e1"], f.status["e2"], f.status["e3"] = "undone", "undone", "undone"
+	rowOf(&f, "e2").Status = "dead"
+	r3 := rowOf(&f, "e3")
+	r3.Status = outbox.StatusCancelled
+	for i, ev := range []string{"e1", "e2"} {
+		orig := *rowOf(&f, ev)
+		f.rows = append(f.rows, outboxRow{ID: int64(11 + i), EventID: ev, Kind: outbox.KindUndoNotice, Status: "sent",
+			Key: outbox.IdempotencyKey(ev, outbox.KindUndoNotice), RetractsID: orig.ID, RetractsKey: orig.Key})
+	}
+	var s sink.Snapshot
+	seq := 0
+	add := func(ev, kind string) {
+		seq++
+		k := outbox.IdempotencyKey(ev, kind)
+		s.Effects = append(s.Effects, sink.Effect{Seq: seq, Key: k, EventID: ev, Kind: kind, Body: []byte("{}")})
+		s.Deliveries = append(s.Deliveries, sink.Delivery{Seq: seq, Key: k, EventID: ev, Kind: kind})
+	}
+	add("e1", outbox.KindWelcomeEmail)
+	add("e2", outbox.KindReceiptEmail)
+	add("e5", outbox.KindSubscriptionNotice)
+	add("e1", outbox.KindUndoNotice)
+	add("e2", outbox.KindUndoNotice)
+	return f, s
+}
 
-	gone := same
-	gone.Rows = []string{"r1"}
-	wantViolations(t, CompareOutboxSnapshots(base, gone), "undo_outbox_changed outbox")
+func rowByID(f *outboxFacts, id int64) *outboxRow {
+	for i := range f.rows {
+		if f.rows[i].ID == id {
+			return &f.rows[i]
+		}
+	}
+	return nil
+}
 
-	eff := same
-	eff.Effects = []string{"x", "y"}
-	wantViolations(t, CompareOutboxSnapshots(base, eff), "undo_outbox_changed sink")
+func dropEffect(s *sink.Snapshot, ev, kind string) {
+	var keep []sink.Effect
+	for _, e := range s.Effects {
+		if e.EventID != ev || e.Kind != kind {
+			keep = append(keep, e)
+		}
+	}
+	s.Effects = keep
+}
+
+// The compensation rules (UC-c, plan D6) on synthetic facts: exact violation
+// lists. The first case is the positive control; each other case damages
+// the fully compensated state in one way.
+func TestJudgeCompensation(t *testing.T) {
+	undoKey := func(ev string) string { return outbox.IdempotencyKey(ev, outbox.KindUndoNotice) }
+	cases := []struct {
+		name      string
+		damage    func(f *outboxFacts, s *sink.Snapshot)
+		delivery  bool
+		want      []string
+		unmatched int
+	}{
+		{"fully compensated is clean", func(f *outboxFacts, s *sink.Snapshot) {}, true, nil, 0},
+		{"retraction for sent original missing", func(f *outboxFacts, s *sink.Snapshot) {
+			f.rows = f.rows[:len(f.rows)-2]
+			f.rows = append(f.rows, outboxRow{ID: 12, EventID: "e2", Kind: outbox.KindUndoNotice, Status: "sent",
+				Key: undoKey("e2"), RetractsID: 2, RetractsKey: rowOf(f, "e2").Key})
+			dropEffect(s, "e1", outbox.KindUndoNotice)
+		}, true, []string{"outbox_missing e1/undo_notice", "effect_missing e1/undo_notice"}, 0},
+		{"retraction for dead original missing", func(f *outboxFacts, s *sink.Snapshot) {
+			f.rows = f.rows[:len(f.rows)-1]
+			dropEffect(s, "e2", outbox.KindUndoNotice)
+		}, true, []string{"outbox_missing e2/undo_notice", "effect_missing e2/undo_notice"}, 0},
+		{"retraction row sent, no effect", func(f *outboxFacts, s *sink.Snapshot) {
+			dropEffect(s, "e1", outbox.KindUndoNotice)
+		}, true, []string{"effect_missing e1/undo_notice"}, 0},
+		{"retraction row not sent", func(f *outboxFacts, s *sink.Snapshot) { rowByID(f, 11).Status = "pending" }, true,
+			[]string{"outbox_not_sent e1/undo_notice"}, 0},
+		{"retraction row dead", func(f *outboxFacts, s *sink.Snapshot) { rowByID(f, 11).Status = "dead" }, true,
+			[]string{"outbox_dead e1/undo_notice"}, 0},
+		{"retraction bad generation", func(f *outboxFacts, s *sink.Snapshot) { rowByID(f, 11).Generation = 1 }, true,
+			[]string{"outbox_bad_generation e1/undo_notice"}, 0},
+		{"retraction row for a non-undone event", func(f *outboxFacts, s *sink.Snapshot) {
+			orig := rowOf(f, "e5")
+			f.rows = append(f.rows, outboxRow{ID: 13, EventID: "e5", Kind: outbox.KindUndoNotice, Status: "pending",
+				Key: undoKey("e5"), RetractsID: orig.ID, RetractsKey: orig.Key})
+		}, true, []string{"outbox_unexpected e5/undo_notice"}, 0},
+		{"retraction effect for a non-undone event", func(f *outboxFacts, s *sink.Snapshot) {
+			s.Effects = append(s.Effects, sink.Effect{Seq: 9, Key: undoKey("e5"), EventID: "e5", Kind: outbox.KindUndoNotice})
+		}, true, []string{"effect_unexpected e5/undo_notice"}, 0},
+		{"bad cancel: event not undone", func(f *outboxFacts, s *sink.Snapshot) { f.status["e3"] = "done" }, true,
+			[]string{"outbox_bad_cancel e3/subscription_notice"}, 0},
+		// The retraction row stays pending and undelivered (delivery rules
+		// off), so only the cancel rule speaks. Its cancelled original never
+		// reached the sink, but that is not counted as unmatched: only sent
+		// or dead originals can be (N4).
+		{"bad cancel: cancelled row also retracted", func(f *outboxFacts, s *sink.Snapshot) {
+			orig := rowOf(f, "e3")
+			f.rows = append(f.rows, outboxRow{ID: 13, EventID: "e3", Kind: outbox.KindUndoNotice, Status: "pending",
+				Key: undoKey("e3"), RetractsID: orig.ID, RetractsKey: orig.Key})
+		}, false, []string{"outbox_bad_cancel e3/subscription_notice"}, 0},
+		// B1: undo marked e3 undone but neither cancelled its never-claimed
+		// original nor refused. No relay is needed to see it (delivery off),
+		// and nothing else reports it: e3 expects no retraction (its original
+		// is not sent or dead) and it is not cancelled.
+		{"not compensated: undone event's original left pending (attempts 0)", func(f *outboxFacts, s *sink.Snapshot) {
+			rowOf(f, "e3").Status = "pending"
+		}, false, []string{"outbox_not_compensated e3/subscription_notice"}, 0},
+		{"not compensated: undone event's original pending in flight (attempts 1)", func(f *outboxFacts, s *sink.Snapshot) {
+			r := rowOf(f, "e3")
+			r.Status, r.Attempts = "pending", 1
+		}, true, []string{"outbox_not_compensated e3/subscription_notice"}, 0},
+		// A pending original of an event that is NOT undone is the forward
+		// rules' business (outbox_not_sent), not compensation's.
+		{"pending original of a done event is not judged here", func(f *outboxFacts, s *sink.Snapshot) {
+			rowOf(f, "e5").Status = "pending"
+		}, true, nil, 0},
+		// S1: e3 is undone and its original cancelled, so there is nothing to
+		// retract; a retraction effect for it is unexpected even though
+		// unexpectedReason allows an undo_notice for an undone e3.
+		{"retraction effect for a cancelled original", func(f *outboxFacts, s *sink.Snapshot) {
+			s.Effects = append(s.Effects, sink.Effect{Seq: 9, Key: undoKey("e3"), EventID: "e3", Kind: outbox.KindUndoNotice})
+		}, true, []string{"effect_unexpected e3/undo_notice"}, 0},
+		{"bad retraction: points at another event's row", func(f *outboxFacts, s *sink.Snapshot) {
+			rowByID(f, 11).RetractsID = rowOf(f, "e5").ID
+		}, true, []string{"outbox_bad_retraction e1/undo_notice"}, 0},
+		{"bad retraction: points at no row", func(f *outboxFacts, s *sink.Snapshot) { rowByID(f, 11).RetractsID = 99 }, true,
+			[]string{"outbox_bad_retraction e1/undo_notice"}, 0},
+		{"bad retraction: retracts nothing", func(f *outboxFacts, s *sink.Snapshot) { rowByID(f, 11).RetractsID = 0 }, true,
+			[]string{"outbox_bad_retraction e1/undo_notice"}, 0},
+		{"bad retraction: points at an undo_notice", func(f *outboxFacts, s *sink.Snapshot) {
+			r := rowByID(f, 11)
+			r.RetractsID, r.RetractsKey = 12, undoKey("e2")
+		}, true, []string{"outbox_bad_retraction e1/undo_notice"}, 0},
+		{"bad retraction: wrong retracts_key", func(f *outboxFacts, s *sink.Snapshot) {
+			rowByID(f, 11).RetractsKey = outbox.IdempotencyKey("e1", outbox.KindReceiptEmail)
+		}, true, []string{"outbox_bad_retraction e1/undo_notice"}, 0},
+		{"effect under a cancelled key", func(f *outboxFacts, s *sink.Snapshot) {
+			k := rowOf(f, "e3").Key
+			s.Effects = append(s.Effects, sink.Effect{Seq: 9, Key: k, EventID: "e3", Kind: outbox.KindSubscriptionNotice})
+		}, true, []string{"effect_after_cancel e3/subscription_notice"}, 0},
+		{"retraction before its original", func(f *outboxFacts, s *sink.Snapshot) {
+			for i := range s.Effects {
+				switch {
+				case s.Effects[i].EventID == "e1" && s.Effects[i].Kind == outbox.KindWelcomeEmail:
+					s.Effects[i].Seq = 7
+				case s.Effects[i].EventID == "e1":
+					s.Effects[i].Seq = 6
+				}
+			}
+		}, true, []string{"effect_compensation_order e1/undo_notice"}, 0},
+		{"original never reached the sink", func(f *outboxFacts, s *sink.Snapshot) {
+			dropEffect(s, "e2", outbox.KindReceiptEmail)
+		}, true, nil, 1},
+		// Synthetic: a real sink keeps one effect per key.
+		{"duplicate retraction effect", func(f *outboxFacts, s *sink.Snapshot) {
+			s.Effects = append(s.Effects, sink.Effect{Seq: 9, Key: undoKey("e1"), EventID: "e1", Kind: outbox.KindUndoNotice})
+		}, true, []string{"effect_duplicate e1/undo_notice"}, 0},
+		{"retraction key does not match its body", func(f *outboxFacts, s *sink.Snapshot) {
+			bad := undoKey("e1") + ":1700000000"
+			rowByID(f, 11).Key = bad
+			for i := range s.Effects {
+				if s.Effects[i].EventID == "e1" && s.Effects[i].Kind == outbox.KindUndoNotice {
+					s.Effects[i].Key = bad
+				}
+			}
+		}, true, []string{"effect_key_mismatch key " + undoKey("e1") + ":1700000000"}, 0},
+		{"conflict on a retraction key", func(f *outboxFacts, s *sink.Snapshot) {
+			s.Conflicts = append(s.Conflicts, sink.Conflict{Seq: 9, Key: undoKey("e1"), First: []byte("{}"), Got: []byte("{ }")})
+		}, true, []string{"effect_conflict key " + undoKey("e1")}, 0},
+		// Forward conflicts are CheckOutbox's: not counted twice.
+		{"conflict on an original key is not judged here", func(f *outboxFacts, s *sink.Snapshot) {
+			s.Conflicts = append(s.Conflicts, sink.Conflict{Seq: 9, Key: rowOf(f, "e5").Key, First: []byte("{}"), Got: []byte("{ }")})
+		}, true, nil, 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f, s := compCanned()
+			c.damage(&f, &s)
+			m, got := judgeCompensation(expectOutbox(cannedHistory()), f, &s, c.delivery)
+			wantViolations(t, got, c.want...)
+			if m.RetractionsUnmatched != c.unmatched {
+				t.Errorf("retractions_unmatched %d, want %d", m.RetractionsUnmatched, c.unmatched)
+			}
+		})
+	}
+}
+
+// N1: an undo_notice for an event whose type produces no message is
+// unexpected with its own reason (not the generic kind mismatch), on both
+// sides. Synthetic history: e6 is a made-up no-message event, undone.
+func TestJudgeCompensationNoMessageType(t *testing.T) {
+	hist := append(cannedHistory(), Event{ID: "e6", Type: "test.poison", ObjectID: "x"})
+	const reason = "produces no message to retract"
+	undoKey := outbox.IdempotencyKey("e6", outbox.KindUndoNotice)
+	f, s := compCanned()
+	f.status["e6"] = "undone"
+	f.rows = append(f.rows, outboxRow{ID: 13, EventID: "e6", Kind: outbox.KindUndoNotice, Status: "sent", Key: undoKey, RetractsID: 1})
+	s.Effects = append(s.Effects, sink.Effect{Seq: 9, Key: undoKey, EventID: "e6", Kind: outbox.KindUndoNotice})
+	_, got := judgeCompensation(expectOutbox(hist), f, &s, true)
+	wantViolations(t, got, "outbox_unexpected e6/undo_notice", "effect_unexpected e6/undo_notice")
+	for _, v := range got {
+		if !strings.Contains(v.Detail, reason) {
+			t.Errorf("%s %s: detail %q does not say %q", v.Kind, v.Subject, v.Detail, reason)
+		}
+	}
+}
+
+// Measures on the fully compensated state, and without a sink (DB rules only:
+// a missing effect cannot be judged, unmatched stays 0).
+func TestJudgeCompensationMeasures(t *testing.T) {
+	f, s := compCanned()
+	m, v := judgeCompensation(expectOutbox(cannedHistory()), f, &s, true)
+	wantViolations(t, v)
+	if want := (CompensationMeasures{Compensations: 2, Cancellations: 1}); m != want {
+		t.Errorf("measures %+v, want %+v", m, want)
+	}
+	dropEffect(&s, "e1", outbox.KindUndoNotice)
+	m, v = judgeCompensation(expectOutbox(cannedHistory()), f, nil, false)
+	wantViolations(t, v)
+	if want := (CompensationMeasures{Compensations: 2, Cancellations: 1}); m != want {
+		t.Errorf("measures without sink %+v, want %+v", m, want)
+	}
+	if ix := indexCompensation(f); len(ix.want) != 2 {
+		t.Errorf("expected retractions %v, want e1 and e2 only (none for the cancelled e3)", ix.want)
+	}
+}
+
+// Model rule (D6): the forward check keeps expecting the welcome/receipt
+// effect; only a cancelled original of an UNDONE event exempts it.
+func TestJudgeEffectsCancelledOriginal(t *testing.T) {
+	f := cannedFacts()
+	s := cannedSnap(f)
+	dropEffect(&s, "e1", outbox.KindWelcomeEmail)
+	rowOf(&f, "e1").Status = outbox.StatusCancelled
+	f.status["e1"] = "undone"
+	wantViolations(t, judgeEffects(expectOutbox(cannedHistory()), f, s))
+	f.status["e1"] = "done"
+	wantViolations(t, judgeEffects(expectOutbox(cannedHistory()), f, s), "effect_missing e1/welcome_email")
+}
+
+// The compensation judge reads possibly corrupt state too.
+func TestJudgeCompensationNoPanicOnCorruptState(t *testing.T) {
+	rows := []outboxRow{{ID: 1, Kind: outbox.KindUndoNotice, RetractsID: 1}, {ID: 2, Status: outbox.StatusCancelled}, {}}
+	judgeCompensation(outboxExpectation{}, outboxFacts{rows: rows}, &sink.Snapshot{Effects: []sink.Effect{{}}, Conflicts: []sink.Conflict{{}}}, true)
+	judgeCompensation(expectOutbox(nil), outboxFacts{}, nil, true)
+	_, got := judgeCompensation(expectOutbox(cannedHistory()), outboxFacts{rows: rows}, nil, true)
+	if len(got) == 0 {
+		t.Error("corrupt compensation rows gave no violations")
+	}
 }
 
 // Offset 0 keeps the worker's FAULT_SEEDs as before phase 9; the relay's

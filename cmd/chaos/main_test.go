@@ -61,7 +61,8 @@ func TestValidateUndoAll(t *testing.T) {
 }
 
 func TestUndoAllLine(t *testing.T) {
-	want := "- Undo-all: random (after forward checks; asserts empty tables, all undone, changelog 0, probes refused; " +
+	want := "- Undo-all: random (after forward checks; asserts empty tables, all undone, changelog 0, probes refused, " +
+		"outbox changed only by cancels and undo_notice retractions (compensation rules; sink side only with -outbox); " +
 		"undo_refusals and Refusals count refusals in the undo loop only, not the probes' expected refusals)"
 	if got := undoAllLine("random"); got != want {
 		t.Errorf("undoAllLine = %q, want %q", got, want)
@@ -69,12 +70,19 @@ func TestUndoAllLine(t *testing.T) {
 }
 
 // The undo columns appear only for -undo-all runs (other results files keep
-// their format), and line up with the header.
+// their format), and line up with the header. The per-seed compensation
+// columns (Retractions, Cancellations, Unmatched) show "-" when the phase
+// produced no measures.
 func TestResultsTableUndoColumns(t *testing.T) {
 	r := runResult{seed: 3, events: 10, deliveries: 12, inbox: map[string]int{"undone": 9},
-		undo: &sim.UndoReport{Undone: 9, Refusals: 4, Passes: 3}}
-	if got, want := tableRow(r, true, false), "| 3 | 10 | 12 | 0 | 0 | undone=9 | 9 | 4 | 3 | 0 | - |\n"; got != want {
+		undo: &sim.UndoReport{Undone: 9, Refusals: 4, Passes: 3},
+		comp: &sim.CompensationMeasures{Compensations: 7, Cancellations: 2, RetractionsUnmatched: 1}}
+	if got, want := tableRow(r, true, false), "| 3 | 10 | 12 | 0 | 0 | undone=9 | 9 | 4 | 3 | 7 | 2 | 1 | 0 | - |\n"; got != want {
 		t.Errorf("undo row = %q, want %q", got, want)
+	}
+	r.comp = nil
+	if got, want := tableRow(r, true, false), "| 3 | 10 | 12 | 0 | 0 | undone=9 | 9 | 4 | 3 | - | - | - | 0 | - |\n"; got != want {
+		t.Errorf("undo row without measures = %q, want %q", got, want)
 	}
 	r.undo = nil
 	if got, want := tableRow(r, false, false), "| 3 | 10 | 12 | 0 | 0 | undone=9 | 0 | - |\n"; got != want {
@@ -87,7 +95,8 @@ func TestResultsTableUndoColumns(t *testing.T) {
 			t.Errorf("undo=%v: row has %d '|', header %d", undo, got, cols)
 		}
 	}
-	if strings.Contains(tableHeader(false, false), "Undone") || !strings.Contains(tableHeader(true, false), "| Undone | Refusals | Passes |") {
+	if strings.Contains(tableHeader(false, false), "Undone") ||
+		!strings.Contains(tableHeader(true, false), "| Undone | Refusals | Passes | Retractions | Cancellations | Unmatched |") {
 		t.Errorf("headers: %q / %q", tableHeader(false, false), tableHeader(true, false))
 	}
 }
@@ -106,25 +115,53 @@ func TestUndoLine(t *testing.T) {
 // with undo_skipped naming the pending count. Without -undo-all, or with
 // nothing pending, nothing is skipped.
 func TestUndoAllSkip(t *testing.T) {
-	if _, skip := undoAllSkip("", map[string]int{"pending": 3}); skip {
+	if _, skip := undoAllSkip("", map[string]int{"pending": 3}, 4); skip {
 		t.Error("skipped without -undo-all")
 	}
-	if _, skip := undoAllSkip("newest", map[string]int{"done": 40, "dead": 2}); skip {
+	if _, skip := undoAllSkip("newest", map[string]int{"done": 40, "dead": 2}, 0); skip {
 		t.Error("skipped with nothing pending")
 	}
-	if _, skip := undoAllSkip("newest", nil); skip {
+	if _, skip := undoAllSkip("newest", nil, 0); skip {
 		t.Error("skipped with no inbox counts")
 	}
-	v, skip := undoAllSkip("random", map[string]int{"done": 30, "pending": 3})
+	v, skip := undoAllSkip("random", map[string]int{"done": 30, "pending": 3}, 0)
 	if !skip || v.Kind != sim.KindUndoSkipped || v.Subject != "inbox" ||
 		!strings.Contains(v.Detail, "3 events still pending") || !strings.Contains(v.Detail, "random") {
 		t.Errorf("skip=%v violation %+v; want undo_skipped on inbox naming 3 pending and the mode", skip, v)
 	}
 }
 
+// With -outbox, a timed-out outbox wait (rows left pending) means the relay
+// may still be moving rows; the guard would report that motion as
+// undo_outbox_changed and could hide a real undo fault behind it, so the
+// phase is skipped too (review S3). Inbox pending wins: one violation.
+func TestUndoAllSkipOutboxPending(t *testing.T) {
+	v, skip := undoAllSkip("newest", map[string]int{"done": 40}, 5)
+	if !skip || v.Kind != sim.KindUndoSkipped || v.Subject != "outbox" ||
+		!strings.Contains(v.Detail, "5 outbox rows still pending") || !strings.Contains(v.Detail, "newest") {
+		t.Errorf("skip=%v violation %+v; want undo_skipped on outbox naming 5 pending and the mode", skip, v)
+	}
+	if v, skip := undoAllSkip("newest", map[string]int{"pending": 2}, 5); !skip || v.Subject != "inbox" {
+		t.Errorf("both pending: skip=%v subject %q, want inbox", skip, v.Subject)
+	}
+}
+
+// The compensation fields come after the established undo fields, each
+// key=value once, so the CI gate (by-name parser) and older readers still
+// find every field.
 func TestUndoResultFields(t *testing.T) {
-	if got, want := undoResultFields(40, 7, 2), " undone=40 undo_refusals=7 undo_skipped=2"; got != want {
+	c := sim.CompensationMeasures{Compensations: 31, Cancellations: 4, RetractionsUnmatched: 2}
+	want := " undone=40 undo_refusals=7 undo_skipped=2 compensations=31 cancellations=4 retractions_unmatched=2"
+	if got := undoResultFields(40, 7, 2, c); got != want {
 		t.Errorf("undoResultFields = %q, want %q", got, want)
+	}
+}
+
+func TestCompensationLine(t *testing.T) {
+	c := &sim.CompensationMeasures{Compensations: 31, Cancellations: 4, RetractionsUnmatched: 2}
+	want := "compensation: retractions=31 cancellations=4 retractions_unmatched=2"
+	if got := compensationLine(c); got != want {
+		t.Errorf("compensationLine = %q, want %q", got, want)
 	}
 }
 
@@ -132,10 +169,10 @@ func TestUndoResultFields(t *testing.T) {
 // table says "skipped", the console says undone=0, and it counts as one
 // violation of the seed.
 func TestUndoSkippedDisplay(t *testing.T) {
-	v, _ := undoAllSkip("newest", map[string]int{"pending": 2})
+	v, _ := undoAllSkip("newest", map[string]int{"pending": 2}, 0)
 	r := runResult{seed: 4, events: 10, deliveries: 12, inbox: map[string]int{"done": 8, "pending": 2},
 		violations: []sim.Violation{v}, undoSkipped: true, undoViol: 1}
-	if got, want := tableRow(r, true, false), "| 4 | 10 | 12 | 0 | 0 | done=8 pending=2 | skipped | - | - | 1 | undo_skipped=1 |\n"; got != want {
+	if got, want := tableRow(r, true, false), "| 4 | 10 | 12 | 0 | 0 | done=8 pending=2 | skipped | - | - | - | - | - | 1 | undo_skipped=1 |\n"; got != want {
 		t.Errorf("row = %q, want %q", got, want)
 	}
 	if got := undoSkippedLine(); !strings.Contains(got, "skipped") || !strings.Contains(got, "undone=0") {
@@ -224,8 +261,9 @@ func TestResultLineWithoutOutbox(t *testing.T) {
 	if want := "RESULT target=relayguard seeds=3 failing_seeds=0 violations=0 restarts=35 hard_kills=4"; got != want {
 		t.Errorf("RESULT = %q, want %q", got, want)
 	}
-	got = resultLine("relayguard", 2, 0, 0, 30, 3, undoResultFields(10, 1, 0))
-	if want := "RESULT target=relayguard seeds=2 failing_seeds=0 violations=0 restarts=30 hard_kills=3 undone=10 undo_refusals=1 undo_skipped=0"; got != want {
+	got = resultLine("relayguard", 2, 0, 0, 30, 3, undoResultFields(10, 1, 0, sim.CompensationMeasures{Cancellations: 10}))
+	if want := "RESULT target=relayguard seeds=2 failing_seeds=0 violations=0 restarts=30 hard_kills=3 undone=10 undo_refusals=1 undo_skipped=0" +
+		" compensations=0 cancellations=10 retractions_unmatched=0"; got != want {
 		t.Errorf("RESULT = %q, want %q", got, want)
 	}
 }
@@ -249,8 +287,8 @@ func TestResultsTableOutboxColumns(t *testing.T) {
 		"|---|---|---|---|---|---|---|---|\n"; got != want {
 		t.Errorf("plain header = %q, want %q", got, want)
 	}
-	if got, want := tableHeader(true, false), "| Seed | Events | Deliveries | Provider retries | Gave up | Inbox | Undone | Refusals | Passes | Violations | Kinds |\n"+
-		"|---|---|---|---|---|---|---|---|---|---|---|\n"; got != want {
+	if got, want := tableHeader(true, false), "| Seed | Events | Deliveries | Provider retries | Gave up | Inbox | Undone | Refusals | Passes | Retractions | Cancellations | Unmatched | Violations | Kinds |\n"+
+		"|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n"; got != want {
 		t.Errorf("undo header = %q, want %q", got, want)
 	}
 	r := runResult{seed: 3, events: 10, deliveries: 12, inbox: map[string]int{"done": 10},
@@ -442,8 +480,8 @@ func TestResultLineScale(t *testing.T) {
 		{1, 3, "", base + " relays=3"},
 		{4, 8, "", base + " workers=4 relays=8"},
 		{1, 1, outboxResultFields(m, 12, 2), base + " outbox_rows=70 raw_deliveries=90 effects=70 duplicates_absorbed=20 relay_restarts=12 relay_kills=2"},
-		{2, 2, undoResultFields(10, 1, 0) + outboxResultFields(m, 12, 2), base +
-			" undone=10 undo_refusals=1 undo_skipped=0 outbox_rows=70 raw_deliveries=90 effects=70 duplicates_absorbed=20 relay_restarts=12 relay_kills=2 workers=2 relays=2"},
+		{2, 2, undoResultFields(10, 1, 0, sim.CompensationMeasures{Compensations: 10}) + outboxResultFields(m, 12, 2), base +
+			" undone=10 undo_refusals=1 undo_skipped=0 compensations=10 cancellations=0 retractions_unmatched=0 outbox_rows=70 raw_deliveries=90 effects=70 duplicates_absorbed=20 relay_restarts=12 relay_kills=2 workers=2 relays=2"},
 	}
 	for _, c := range cases {
 		got := resultLine("relayguard", 3, 0, 0, 35, 4, c.suffix+scaleFields(c.workers, c.relays))

@@ -825,7 +825,82 @@ main level with origin. This Status edit is committed with 7a (step 7's first co
   smokes on the same undo.go (R1 `RESULT target=relayguard seeds=3 failing_seeds=0 violations=0 restarts=35
   hard_kills=6`, R3 1-3 `... violations=0 restarts=51 hard_kills=23 outbox_rows=237 raw_deliveries=299 effects=237
   duplicates_absorbed=62 relay_restarts=54 relay_kills=9`, scratchpad ucb_*.txt). reset-data done. UC-b COMMITTED
-  locally, NOT pushed (Q9: push together with UC-c). EXACT NEXT STEP: UC-c per the plan (implementer OPUS).
+  0437677 locally, NOT pushed (Q9: push together with UC-c).
+  Handoff (2026-11-30, session 27): UC-c implementer (OPUS) STARTED in the background at handoff; its report goes to
+  session 27 only. Brief = plan "### UC-c" + D6 exactly: outbox_check.go rules + 4 new kinds, CheckCompensation,
+  narrowed GuardedUndo, cmd/chaos post-undo check + RESULT suffix compensations/cancellations/retractions_unmatched,
+  TestDBOutboxSnapshotAroundUndo back to clean, sink undo_notice unit test, 4 mutations, smokes (O3 flags 1-3; no
+  -outbox 1-2; -undo-all random -outbox 1-2; local proof with UC-b "no retraction" mutation) + R1/R3/N1 regression,
+  outputs scratchpad of session d9578412-..., ucc_*.txt; no commit/push. CHECK FIRST in the new session: ListAgents /
+  tasklist (chaos, worker, relay, receiver, naive), ports 8080/8091, git status. If the agent finished and its report
+  is lost, the lead verifies it itself: git diff, vet, gofmt, dev.ps1 test, ci-chaos-gate-test.sh, reset-data +
+  db-test (count was 181), the 4 mutations, ucc_*.txt RESULT lines vs the plan's predictions. If it is still running,
+  wait. Then reviewer (Opus) r1, fixes, /verify (db-test mandatory; chaos smokes), commit UC-c, then PUSH 0437677 +
+  UC-c together (push needs the user's OK), watch CI, then UC-d (sonnet).
+  UPDATE: the UC-c agent FAILED (stream watchdog: no progress for 600 s) while running the sim DB tests. PARTIAL work
+  left UNCOMMITTED, NOT verified: internal/sim/{outbox_check.go (+470), outbox_check_db_test.go, outbox_check_test.go},
+  internal/sink/sink_test.go. cmd/chaos NOT touched yet (post-undo check, RESULT suffix, -v lines missing). Only
+  scratchpad output: ucc_simdb1.txt. No mutations or smokes done. No project processes, ports 8080/8091 free.
+  EXACT NEXT STEP: lead reads the partial diff (git diff internal/sim internal/sink) against plan D6/UC-c, runs vet,
+  gofmt, go test ./internal/sim/ ./internal/sink/, reset-data + db-test; then a FRESH implementer (Opus) finishes UC-c
+  from that state (cmd/chaos part, any failing tests, mutations, smokes, regression) with a tight brief listing
+  what exists. Do not resume the failed agent.
+  Uncommitted at handoff: this Status edit (goes with the UC-c commit) and the partial UC-c files above.
+  2026-11-30 (session 28): lead verified the partial UC-c (diff matches D6; vet/gofmt ok; dev.ps1 test 17 pkgs ok;
+  reset-data + db-test 182 top-level TestDB* PASS 0 FAIL 0 SKIP; Docker Desktop had to be started). A FRESH implementer
+  (OPUS) was started in the background to finish UC-c: cmd/chaos wiring + RESULT suffix + -v lines, 4 mutations, smokes
+  S1-S4 + R1/R3/N1 regression, outputs scratchpad of session 31513266-..., ucc2_*.txt; no commit. If its report is
+  lost, verify from git diff + those files. Then reviewer (Opus) r1, /verify, commit UC-c, push 0437677 + UC-c (user OK).
+  UPDATE (session 28): implementer FINISHED, lead checked its outputs against the files: cmd/chaos/{main.go,main_test.go}
+  (WaitOutboxIdle inside the GuardedUndo step after UndoAll, then CheckCompensation; forward CheckOutbox stays before
+  the undo phase; RESULT undo suffix + per-seed `compensation:` line; TestCompensationLine; 4 chaos tests updated);
+  sim/sink files unchanged by it. Mutations: (a) want never filled -> outbox_check_test.go:530; (b) allowedCancel only
+  Rest -> :363 + outbox_check_db_test.go:373; (c) order rule off -> :530; (d) no effect_after_cancel -> :530. vet/gofmt
+  ok, test 17 pkgs, build ok, db-test 182 TestDB* PASS 0 FAIL 0 SKIP. Smokes (scratchpad ucc2_*.txt, not evidence):
+  S1 O3 1-3 `... violations=0 ... undone=238 undo_refusals=0 undo_skipped=0 compensations=238 cancellations=0
+  retractions_unmatched=0 ...`; S2 no outbox 1-2 `... violations=0 ... undone=163 ... compensations=0 cancellations=163`;
+  S3 random+outbox 1-2 `... violations=0 ... undone=160 undo_refusals=62 ... compensations=160 cancellations=0`;
+  S4 (undo.go no retraction) `failing_seeds=2 violations=326` (effect_missing=81/82, outbox_missing=81/82); undo.go
+  restored (git diff clean); R1 1-3 0 viol, R3 1-3 0 viol, N1 naive violations=68. retractions_unmatched never > 0 in
+  smokes (no dead originals in O3; unit tests only). Implementer open Qs: -out table has no compensation columns (UC-c
+  or UC-f?); -undo-all header text changed; wait timeout inside guarded step -> outbox_not_sent (+ maybe guard
+  violation); S3 refusal kinds sum > refusals (pre-existing).
+  Handoff (2026-11-30, session 28): reviewer (Opus) r1 of UC-c was STARTED in the background at handoff (brief: D1/D6/
+  UC-c, masking, forward/compensation gaps, guard narrowing, circularity label, retractions_unmatched, robustness, the
+  open Qs above); its report goes to session 28 only. Uncommitted: cmd/chaos/{main.go,main_test.go},
+  internal/sim/{outbox_check.go,outbox_check_test.go,outbox_check_db_test.go}, internal/sink/sink_test.go (UC-c) and
+  this Status (goes with the UC-c commit). UC-b 0437677 still local only (Q9). No project processes; ports free; dev
+  DB reset; Docker Desktop + Postgres up.
+  UPDATE (session 28, after handoff): review r1 FINISHED: CHANGES REQUIRED. Full findings with fixes saved in
+  C:\Users\adabs\AppData\Local\Temp\claude\bae3b7b563753f5f\31513266-ab32-4b7f-8c4b-59ed267c9081\scratchpad\review_ucc_r1.md.
+  Summary: B1 (blocking) undone event with a still-pending original judged by no rule (no-relay run + undo skipping
+  the cancel -> 0 violations) -> new rule in judgeCompensationRows (own kind or bad_cancel sub-case) + unit control +
+  mutation with S2 flags + D6 note; S1 effect_unexpected "no sent or dead original" branch has no control; S2 chaos
+  passes a fresh sink snapshot to CheckCompensation instead of the guard's `after`; S3 skip the undo phase when the
+  forward outbox wait timed out (or document the double report); nits N1-N5 (N4 retractions_unmatched counts only
+  sent/dead originals). Q1: add per-seed compensation columns to -out before UC-f (not blocking). Q2 ok. S3-smoke
+  refusal-kind sum is by design. None applied yet.
+  EXACT NEXT STEP: fresh implementer (OPUS: changes the judge's rules, same reason as UC-c) applies B1, S1-S3, N1-N5
+  (+ Q1 columns if cheap) from review_ucc_r1.md, reruns the mutations it touches + the new one, S2-flag mutation
+  proof, smokes S1-S3 + R1/R3, db-test; then reviewer (Opus) r2; /verify; commit UC-c (user OK); push 0437677 + UC-c
+  together (user OK); watch CI; tick ROADMAP UC-c; then UC-d (sonnet).
+  2026-11-30 (session 29): r1 fixes applied by a fresh implementer (OPUS): B1 new kind outbox_not_compensated
+  (undone event + pending original, independent of delivery); proof undo.go skips the cancel, no -outbox, seed 1:
+  before `failing_seeds=0 violations=0 ... undone=80 cancellations=0`, after `failing_seeds=1 violations=81 ...
+  undone=81` kinds outbox_not_compensated=81. S1 control; S2 GuardedUndo returns its after sink snapshot -> chaos
+  CheckCompensation; S3 undoAllSkip also skips on forward outbox-wait timeout (TestUndoAllSkipOutboxPending); N1-N5
+  (N2 enforced: sink conflicts append-only, new ones only on undo_notice keys); Q1 -out columns Retractions/
+  Cancellations/Unmatched for -undo-all. 11 mutations each fail a named test (scratchpad of session 5c771644-...,
+  ucc3_mutations.txt). db-test 182 TestDB* PASS 0 FAIL 0 SKIP. Smokes (ucc3_*.txt, not evidence), all 0 viol: S1 O3
+  1-3 `... undone=237 undo_refusals=0 undo_skipped=0 compensations=237 cancellations=0 retractions_unmatched=0 ...`;
+  S2 1-2 `... undone=163 ... compensations=0 cancellations=163`; S3 random 1-2 `... undone=159 undo_refusals=73 ...
+  compensations=159`; R1 1-3 `RESULT target=relayguard seeds=3 failing_seeds=0 violations=0 restarts=34 hard_kills=3`;
+  R3 1-3 `... violations=0 restarts=48 hard_kills=14 outbox_rows=240 raw_deliveries=293 effects=240
+  duplicates_absorbed=53 relay_restarts=51 relay_kills=8`. Review r2 (Opus) APPROVED; its 3 nits done by the lead
+  (plan mutation wording; comment why a cancelled undo_notice is unreachable, undo.go:377; afterSink call-site
+  comment). gofmt/vet/test/build ok after the nits (comments only, smokes still valid). For UC-f: say -undo-all tables
+  gained the 3 columns from UC-c; retractions_unmatched only unit/DB covered, > 0 only on a seed with outbox_dead.
+  NEXT: commit UC-c (user OK) -> push 0437677 + UC-c together (user OK) -> watch CI -> tick ROADMAP UC-c -> UC-d.
 - Model policy ADOPTED by the user 2026-11-14 (see Token discipline, Agent models). Conserve tokens wherever possible.
 - Incident (2026-11-13): the experiment-runner ran `taskkill /IM python.exe` to kill a stray interactive python it
   started (it said it was the only python.exe). Told the user. Brief runners: never kill by image name.

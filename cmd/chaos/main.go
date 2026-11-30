@@ -48,10 +48,11 @@ type runResult struct {
 	inbox       map[string]int
 	violations  []sim.Violation
 	elapsed     time.Duration
-	undo        *sim.UndoReport     // nil unless -undo-all
-	undoViol    int                 // violations found by the undo phase (included in violations)
-	undoSkipped bool                // -undo-all set, but skipped: events still pending (undo_skipped)
-	outbox      *sim.OutboxMeasures // nil unless -outbox
+	undo        *sim.UndoReport           // nil unless -undo-all
+	undoViol    int                       // violations found by the undo phase (included in violations)
+	undoSkipped bool                      // -undo-all set, but skipped: events still pending (undo_skipped)
+	comp        *sim.CompensationMeasures // nil unless the undo phase ran
+	outbox      *sim.OutboxMeasures       // nil unless -outbox
 }
 
 // runConfig is what every seed of one run shares.
@@ -260,6 +261,7 @@ func main() {
 	restarts, kills := sumSupervisors(sups)
 	relayRestarts, relayKills := sumSupervisors(relaySups)
 	failing, total, undone, undoRefusals, undoSkipped := 0, 0, 0, 0, 0
+	var comp sim.CompensationMeasures
 	for _, r := range results {
 		total += len(r.violations)
 		if len(r.violations) > 0 {
@@ -268,6 +270,11 @@ func main() {
 		if r.undo != nil {
 			undone += r.undo.Undone
 			undoRefusals += r.undo.Refusals
+		}
+		if c := r.comp; c != nil {
+			comp.Compensations += c.Compensations
+			comp.Cancellations += c.Cancellations
+			comp.RetractionsUnmatched += c.RetractionsUnmatched
 		}
 		if r.undoSkipped {
 			undoSkipped++
@@ -278,7 +285,7 @@ func main() {
 	// other runs keep the format earlier results files quote.
 	undoResult := ""
 	if *undoAll != "" {
-		undoResult = undoResultFields(undone, undoRefusals, undoSkipped)
+		undoResult = undoResultFields(undone, undoRefusals, undoSkipped, comp)
 	}
 	// Likewise the outbox fields appear only with -outbox (the CI gate parses
 	// fields by name, so appending is safe; TestResultLineWithoutOutbox pins
@@ -360,6 +367,7 @@ func runOne(ctx context.Context, pool *pgxpool.Pool, sender *sim.Sender, rc runC
 
 	var extra []sim.Violation
 	var snap *sink.Snapshot // the sink after the outbox drained; nil without -outbox
+	outboxLeft := 0         // rows still pending after a timed-out outbox wait (0 if it drained)
 	if target == "relayguard" {
 		counts, _, err := sim.WaitIdle(ctx, pool, timeout)
 		if err != nil {
@@ -373,8 +381,12 @@ func runOne(ctx context.Context, pool *pgxpool.Pool, sender *sim.Sender, rc runC
 		// after the inbox has. A timeout is not an error: the rows still
 		// pending are reported as outbox_not_sent by the check below.
 		if rc.sink != nil {
-			if _, _, err := sim.WaitOutboxIdle(ctx, pool, timeout); err != nil {
+			pending, timedOut, err := sim.WaitOutboxIdle(ctx, pool, timeout)
+			if err != nil {
 				return r, fmt.Errorf("waiting for relay: %w", err)
+			}
+			if timedOut {
+				outboxLeft = pending
 			}
 			s := rc.sink.Snapshot()
 			snap = &s
@@ -467,30 +479,66 @@ func runOne(ctx context.Context, pool *pgxpool.Pool, sender *sim.Sender, rc runC
 	// apart. It assumes an idle worker. WaitIdle does not guarantee that: on
 	// timeout it returns with events still pending, which the supervised
 	// worker may still be applying. Then the phase is skipped and the seed
-	// fails with undo_skipped, rather than undoing a moving target.
-	if skip, ok := undoAllSkip(undoAll, r.inbox); ok {
+	// fails with undo_skipped, rather than undoing a moving target. The same
+	// for the outbox: if its wait timed out the relay is still moving rows,
+	// and the guard would report that motion as undo_outbox_changed (first
+	// difference only), which could hide a real undo fault behind it.
+	if skip, ok := undoAllSkip(undoAll, r.inbox, outboxLeft); ok {
 		r.undoSkipped = true
 		r.undoViol = 1
 		r.violations = append(r.violations, skip)
 	} else if undoAll != "" {
-		// Undo must never touch the outbox or the consumer (an email cannot
-		// be unsent; no compensation in phase 9): snapshot both around the
-		// phase and compare.
+		// Undo may change the outbox in exactly two ways (an email cannot be
+		// unsent, so it is compensated): cancel a never-claimed original and
+		// enqueue an undo_notice retraction. GuardedUndo snapshots the outbox
+		// and the sink around the phase and reports anything else.
+		//
+		// The relay's wait for the retractions is INSIDE the guarded step, so
+		// the guard's "after" snapshot is taken once the relay is idle again:
+		// every effect that arrives during the phase is then covered by the
+		// guard (only undo_notice effects may be new). Waiting outside would
+		// leave a window in which a non-retraction effect (e.g. a stray resend
+		// of a forward message) could arrive after the guard looked and before
+		// CheckCompensation, which judges only undo_notice effects and
+		// effects under cancelled keys, so nobody would report it.
 		//
 		// Without -outbox, an externally started relay could send pending
 		// rows during the undo phase and cause a false undo_outbox_changed.
 		var rep sim.UndoReport
 		var uv []sim.Violation
-		cv, err := sim.GuardedUndo(ctx, pool, seed, func() *sink.Snapshot { return sinkSnapshot(rc.sink) }, func() error {
+		cv, afterSink, err := sim.GuardedUndo(ctx, pool, seed, func() *sink.Snapshot { return sinkSnapshot(rc.sink) }, func() error {
 			var err error
 			rep, uv, err = sim.UndoAll(ctx, pool, seed, undoAll)
-			return err
+			if err != nil {
+				return err
+			}
+			// A timeout is not an error: retractions still pending are
+			// reported as outbox_not_sent by CheckCompensation below.
+			if rc.sink != nil {
+				if _, _, err := sim.WaitOutboxIdle(ctx, pool, timeout); err != nil {
+					return fmt.Errorf("waiting for relay after undo: %w", err)
+				}
+			}
+			return nil
 		})
 		if err != nil {
 			return r, fmt.Errorf("undo-all: %w", err)
 		}
 		uv = append(uv, cv...)
-		r.undo, r.undoViol = &rep, len(uv)
+		// Only the retraction and cancel rules run here: the forward
+		// CheckOutbox above ran before the phase, and the forward rules do
+		// not model retractions. CheckCompensation gets the guard's own
+		// "after" sink snapshot, so both judge the same sink state (a fresh
+		// snapshot here could hold an effect neither judged). Without
+		// -outbox there is no sink and no relay, so only the DB rules run
+		// (delivery false), as for CheckOutbox. No test pins this argument
+		// (only the compiler does): keep it afterSink, never a new snapshot.
+		cm, compV, err := sim.CheckCompensation(ctx, pool, seed, events, afterSink, rc.sink != nil)
+		if err != nil {
+			return r, fmt.Errorf("compensation check: %w", err)
+		}
+		uv = append(uv, compV...)
+		r.undo, r.comp, r.undoViol = &rep, &cm, len(uv)
 		r.violations = append(r.violations, uv...)
 	}
 	r.elapsed = time.Since(start)
@@ -822,35 +870,55 @@ func sinkSnapshot(s *sink.Sink) *sink.Snapshot {
 }
 
 // undoAllSkip says whether a seed's undo phase must be skipped: it needs the
-// worker idle, and pending events after WaitIdle (a timeout) mean it may not
-// be. The returned violation makes the seed fail, so a skipped phase can
-// never read as a passed one.
-func undoAllSkip(mode string, inbox map[string]int) (sim.Violation, bool) {
-	if mode == "" || inbox["pending"] == 0 {
+// worker and the relay idle. Pending events after WaitIdle (a timeout) mean
+// the worker may not be; outboxPending > 0 (rows left after WaitOutboxIdle
+// timed out) means the relay may not be. The returned violation makes the
+// seed fail, so a skipped phase can never read as a passed one; that seed
+// already fails with unprocessed_event or outbox_not_sent as well.
+func undoAllSkip(mode string, inbox map[string]int, outboxPending int) (sim.Violation, bool) {
+	switch {
+	case mode == "":
 		return sim.Violation{}, false
+	case inbox["pending"] > 0:
+		return sim.Violation{Kind: sim.KindUndoSkipped, Subject: "inbox",
+			Detail: fmt.Sprintf("undo-all %s not run: %d events still pending after the wait, so the worker may still be applying events", mode, inbox["pending"])}, true
+	case outboxPending > 0:
+		return sim.Violation{Kind: sim.KindUndoSkipped, Subject: "outbox",
+			Detail: fmt.Sprintf("undo-all %s not run: %d outbox rows still pending after the wait, so the relay may still be sending", mode, outboxPending)}, true
 	}
-	return sim.Violation{Kind: sim.KindUndoSkipped, Subject: "inbox",
-		Detail: fmt.Sprintf("undo-all %s not run: %d events still pending after the wait, so the worker may still be applying events", mode, inbox["pending"])}, true
+	return sim.Violation{}, false
 }
 
 // undoAllLine is the header line for -undo-all runs, saying what the undo
 // phase asserts, so "0 violations" cannot be read as covering less, and what
 // the refusal counts count.
 func undoAllLine(mode string) string {
-	return fmt.Sprintf("- Undo-all: %s (after forward checks; asserts empty tables, all undone, changelog 0, probes refused; "+
+	return fmt.Sprintf("- Undo-all: %s (after forward checks; asserts empty tables, all undone, changelog 0, probes refused, "+
+		"outbox changed only by cancels and undo_notice retractions (compensation rules; sink side only with -outbox); "+
 		"undo_refusals and Refusals count refusals in the undo loop only, not the probes' expected refusals)", mode)
 }
 
 // undoResultFields is the -undo-all suffix of the RESULT line. undo_skipped
 // is there so a run whose undo phase never ran cannot read as a quiet success
-// from undone alone (a skipped seed adds 0 to it).
-func undoResultFields(undone, refusals, skipped int) string {
-	return fmt.Sprintf(" undone=%d undo_refusals=%d undo_skipped=%d", undone, refusals, skipped)
+// from undone alone (a skipped seed adds 0 to it). The compensation fields
+// (summed over the seeds whose undo phase ran) come after the established
+// ones, so a by-name parser of older lines is unaffected.
+func undoResultFields(undone, refusals, skipped int, c sim.CompensationMeasures) string {
+	return fmt.Sprintf(" undone=%d undo_refusals=%d undo_skipped=%d compensations=%d cancellations=%d retractions_unmatched=%d",
+		undone, refusals, skipped, c.Compensations, c.Cancellations, c.RetractionsUnmatched)
+}
+
+// compensationLine is the console summary of what one seed's undo phase did
+// with the outbox: measured numbers, not a verdict (violations are listed
+// with the other kinds). retractions_unmatched is always 0 without a sink.
+func compensationLine(c *sim.CompensationMeasures) string {
+	return fmt.Sprintf("compensation: retractions=%d cancellations=%d retractions_unmatched=%d",
+		c.Compensations, c.Cancellations, c.RetractionsUnmatched)
 }
 
 // undoSkippedLine is the console line for a seed whose undo phase was skipped.
 func undoSkippedLine() string {
-	return "undo: skipped (events still pending; see undo_skipped) undone=0"
+	return "undo: skipped (events or outbox rows still pending; see undo_skipped) undone=0"
 }
 
 // undoLine is the console summary of one seed's undo phase.
@@ -887,6 +955,9 @@ func printRun(r runResult, examples bool) {
 		len(r.violations), r.elapsed.Round(time.Millisecond))
 	if r.undo != nil {
 		fmt.Printf("    %s\n", undoLine(r.undo, r.undoViol))
+	}
+	if r.comp != nil {
+		fmt.Printf("    %s\n", compensationLine(r.comp))
 	}
 	if r.undoSkipped {
 		fmt.Printf("    %s\n", undoSkippedLine())
@@ -939,7 +1010,7 @@ func writeMarkdown(path, target string, meta []string, results []runResult, fail
 func tableHeader(undo, outbox bool) string {
 	cols := []string{"Seed", "Events", "Deliveries", "Provider retries", "Gave up", "Inbox"}
 	if undo {
-		cols = append(cols, "Undone", "Refusals", "Passes")
+		cols = append(cols, "Undone", "Refusals", "Passes", "Retractions", "Cancellations", "Unmatched")
 	}
 	if outbox {
 		cols = append(cols, "Outbox rows", "Raw deliveries", "Effects", "Absorbed")
@@ -959,12 +1030,17 @@ func tableRow(r runResult, undo, outbox bool) string {
 	}
 	extraCols := ""
 	if undo {
-		extraCols = "- | - | - | "
+		extraCols = "- | - | - | - | - | - | "
 		if r.undoSkipped {
-			extraCols = "skipped | - | - | "
+			extraCols = "skipped | - | - | - | - | - | "
 		}
 		if r.undo != nil {
 			extraCols = fmt.Sprintf("%d | %d | %d | ", r.undo.Undone, r.undo.Refusals, r.undo.Passes)
+			if c := r.comp; c != nil {
+				extraCols += fmt.Sprintf("%d | %d | %d | ", c.Compensations, c.Cancellations, c.RetractionsUnmatched)
+			} else {
+				extraCols += "- | - | - | "
+			}
 		}
 	}
 	if outbox {
