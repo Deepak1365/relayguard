@@ -114,4 +114,5 @@ Each phase is done only when its acceptance criteria are met AND the evidence is
     - [x] UC-c: checker + harness (CheckCompensation, narrowed GuardedUndo; implementer Opus)
     - [x] UC-d: CLI, HTTP, UI surface
     - [x] UC-e: CI step R5 + red proof ci-red/uc-nocomp
-    - [ ] UC-f: evidence U1-U3, results doc, decision 0011, README, interview notes
+    - [x] UC-f: evidence U1-U3, results doc, decision 0011, README, interview notes
+- DONE 2026-11-30: docs/undo-compensation-results.md, docs/decisions/0011-undo-compensation.md.

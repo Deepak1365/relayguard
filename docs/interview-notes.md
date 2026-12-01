@@ -844,6 +844,7 @@ R3 `seeds=2 failing_seeds=0 violations=0 ... duplicates_absorbed=42`; red proof 
    message about a state that no longer exists. O3 ran `undone=382` with `undo_refusals=0` and 0
    violations, and the checker snapshots outbox rows and sink effects before the undo phase and compares
    after (results "O3"; the kind `undo_outbox_changed` fired 0 times). Compensation is a later item.
+   - 2026-11-30: compensation has since been added, so this answer describes the Phase 9 state; see docs/undo-compensation-results.md and docs/decisions/0011-undo-compensation.md.
 
 9. **Is the naive comparison fair?**
    Not fully, and I say so wherever I show it: the sink is synthetic and honours keys, naive is keyless and
@@ -1300,6 +1301,8 @@ lists it as out of scope because it changes the undo transaction, adds message k
 checker's expected set (plan `:28`, Q3 at `:139`). The plan also notes it would invalidate assumptions behind the Phase 6 and 9
 evidence (plan `:28`), so I documented the limitation instead."
 
+- 2026-11-30: this answer describes the state before undo compensation was built; see docs/undo-compensation-results.md and docs/decisions/0011-undo-compensation.md.
+
 **Is there a demo?**
 "There is a 2-minute script, `docs/demo-script.md`, and a dashboard GIF, `docs/img/demo.gif`. The per-beat timings
 are an estimate from reading the script, not a timed rehearsal (`docs/demo-script.md:7-11`). The GIF is an
@@ -1316,4 +1319,139 @@ illustration, not evidence; the evidence for the dashboard is `docs/phase7-resul
 - Seed 1 of the local proof took 1m22.033s against 10.64s for seed 2, and that was not investigated (results `:128`).
 - The gate checks field presence and equality only; it does not require that faults actually fired (results `:84-85`).
 - Undo cannot unsend an outbox message (0008 `:83-86`).
+- 2026-11-30: undo now cancels or retracts outbox messages (a retraction is a follow-up, not an unsend), see docs/undo-compensation-results.md and docs/decisions/0011-undo-compensation.md.
+
+## Undo compensation: retracting sent side effects
+
+Sources: `docs/undo-compensation-plan.md` ("plan"), `docs/undo-compensation-results.md` ("results"),
+`docs/decisions/0011-undo-compensation.md` ("0011"), and the code in `internal/admin/undo.go`,
+`internal/outbox/outbox.go`, `migrations/00008_undo_compensation.sql`, `internal/sim/outbox_check.go` and
+`.github/workflows/ci.yml`. Statements marked "author's reasoning" are mine and were not tested. Numbers come from the
+RESULT lines in the results doc; each run was done once. Scratchpad smokes are not evidence and are not quoted as such.
+
+### 30-second version
+
+"Phase 9 added outbox messages (emails) and left undo alone, so an admin could undo an event whose receipt email had
+already gone out and nobody was told. You cannot unsend an email, so undo now looks at each of the event's outbox
+messages inside its own transaction. A message that was never claimed is cancelled. A message with a delivery attempt
+in progress or scheduled makes the undo refuse. A message that was sent, or died after retries, gets one follow-up
+`undo_notice` message that retracts it. The chaos checker was extended to judge this, and I ran it three ways: 20
+seeds with the outbox and undo-all, 5 with random undo order, and 5 with no relay. All had 0 violations. I also
+show that the checker fails when I remove the retraction, using a red CI run. The sink is synthetic and the checker's
+expectation is partly circular, and I say so."
+
+### Likely questions
+
+**You can't unsend an email. What does undo do now?**
+"Three things per original message, decided in `planOutbox` (`internal/admin/undo.go:422-433`): never claimed
+(`pending`, `attempts = 0`) is cancelled; `pending` with `attempts > 0` is refused; `sent` or `dead` gets one `undo_notice`
+retraction (plan D1 `:60-75`). A retraction is a follow-up message, not an unsend: a customer may already have read
+the original (results `:44-45`, `0011:84-85`)."
+
+**Why cancel only when `attempts = 0`? What is the race with the relay?**
+"`attempts` is incremented only by the relay's claim (`cmd/relay/main.go:246`), and a send happens only after a
+claim, so `attempts = 0` means never claimed and therefore never sent. The relay holds no
+lock during the HTTP call, so a `pending` row with attempts may already have reached the consumer and can be neither
+cancelled nor safely retracted yet (plan `:68`). Undo locks the original rows `FOR NO KEY UPDATE`, and the relay's
+claim uses `SKIP LOCKED`, so a relay cannot claim a row while undo holds it (plan `:67`, D5 `:137-140`). As a second
+layer the database refuses a cancelled row with `attempts <> 0` (`outbox_cancel_unclaimed`,
+`migrations/00008_undo_compensation.sql:33-34`; plan `:117-118`). The cancel-versus-claim race is covered by DB tests
+such as `TestDBUndoWaitsForRelayClaim`, not by the chaos runs (0011 `:104-106`)."
+
+**Why refuse instead of retracting while a message is in flight?**
+"The retraction could reach the consumer before the original (plan `:68`, rejected option D3 at `:81`). Refusing is
+audited like other undo refusals and reuses `ErrNotUndoable` / 409 `not_undoable` (plan Q13 `:442-443`). The wording
+says 'in progress or scheduled' because it also covers retry backoff (`internal/admin/undo.go:101`, `0011:53-55`).
+The cost is that the operator must retry later."
+
+**Why is the retraction in the same transaction as the undo?**
+"Cancel, retraction enqueue, the revert and the audit row commit together, and the result lists outbox actions only
+after commit (plan `:72-75`, `0011:56-57`). If the commit fails, none of them exist, so there is no retraction for an
+undo that did not happen. This is the same transactional-outbox idea as Phase 9, applied to undo."
+
+**Why no generation in the idempotency key?**
+"The key is `rg:stripe:<event_id>:undo_notice` (plan D3 `:101-110`). Replay refuses undone events
+(`internal/admin/replay.go:161-172`) and `admin_actions_undo_once` allows one done undo per inbox row
+(`migrations/00006_undo.sql:12-13`), so there is at most one undo per event. If that reasoning is wrong, the unique constraints make the
+second enqueue fail with 23505 instead of colliding silently (0011 `:38-44`). I would add a generation to both key
+formats if undone events ever became replayable (plan `:107-108`)."
+
+**Why lock the outbox rows last? Is there a deadlock?**
+"Plan D5 (`:124-134`) argues there is none: the relay holds outbox row locks only inside single autocommit statements,
+its claim never waits, and workers only insert new rows. I argued this, I did not measure the wait. A relay update on a
+claimed pending row can wait for the rest of an undo transaction, bounded by undo's timeouts (plan `:135-136`; 0011
+`:69-71` says it was not measured)."
+
+**Why retract dead messages too?**
+"A dead row may still have been delivered, for example a lost ack on the last attempt (`TestDBRelayDeadButDelivered`,
+plan `:70`). A needless 'disregard that' costs less than a stale email left standing. The retraction for a dead
+original the sink never saw is counted as `retractions_unmatched` and is not a violation (plan `:163-165`)."
+
+**How does the checker know a retraction is expected? Is it circular?**
+"Partly, yes. The expected retraction is derived from the DB status of the original (`sent` or `dead` on an undone
+event), so it trusts the system's own verdict (results `:46-48`, plan D6 `:144-147`). What is not circular:
+the sink records what was actually delivered, so given the expected set, `effect_missing` (retraction never reached
+the sink), `effect_after_cancel` (the sink holds an effect under a cancelled row's key) and `effect_compensation_order`
+(sink sequence numbers) judge observed deliveries rather than the system's own report of them (plan `:152`,
+`:161-163`). The expected set itself still comes from DB status. Separately, the `changelog_*` undo rules independently check paired undo rows, though not the outbox
+(0011 `:93-96`). What does not: the checker and the code are written by the same project, and the sink is synthetic.
+'0 violations' means the checker found nothing under its own rules (results `:43-45`)."
+
+**How do you know the checker catches a missing retraction?**
+"In CI I replaced the retraction enqueue with a no-op on a throwaway branch (`ci-red/uc-nocomp`, commit ccb0d05).
+Run 46450217901 failed, caught in 1 of 1 attempts. R5 reported
+`RESULT target=relayguard seeds=2 failing_seeds=2 violations=326 ... undone=163 ... compensations=0 cancellations=0`
+with seed 1 `effect_missing=81 outbox_missing=81` and seed 2 `effect_missing=82 outbox_missing=82`, and the test job
+failed 5 top-level DB tests (results `:152-161`). The matching green run 46450149540 had `violations=0` and
+`compensations=163` (results `:146-150`). That is one run, not a detection rate."
+
+**What do the numbers show?**
+"U1, 20 seeds, outbox plus `-undo-all newest`: `undone=1521 compensations=1521 cancellations=0 violations=0`. U2,
+random order, seeds 1-5: `undone=385 undo_refusals=202 compensations=385 violations=0`. U3, no outbox and no relay,
+seeds 1-5: `undone=387 cancellations=387 compensations=0 violations=0` (results `:89`, `:101`, `:114`). Each is one
+sample of a timed fault schedule, not proof of absence of bugs (results `:51`). Phase 6 and Phase 9 numbers are not
+like-for-like with these (results `:53`). There is no naive comparison, because naive has no undo (results `:52`)."
+
+**Why not compensate the ledger too?**
+"Undo deletes the `credit_grants` row from before-images (0003). An external effect cannot be restored from an image,
+so the reasons differ and I did not reopen 0003 (0011 `:86-88`)."
+
+### Tell me about a bug: the checker that passed a missing cancel
+
+"The first version of the compensation checker had a hole, found in review (plan `:156-158`, `:331-334`). In a run
+with no relay, if undo skipped the cancel, the original message stayed `pending` and nothing judged it: 0
+violations. The reviewer's point was that an undone event with a `pending` original is never a valid state, because
+undo must either cancel it or refuse. I added a separate kind, `outbox_not_compensated`, with its own negative control:
+`outbox_bad_cancel` judges a cancel that happened, this judges a cancel or refusal that did not, and rules that share a
+kind mask each other (plan `:154`, `:331-334`). The proof in the plan (scratchpad, not evidence): with undo mutated to
+skip the cancel, no outbox, seed 1, `-undo-all newest`, the run before the new rule reported `violations=0 ...
+undone=80` and the run with it `violations=81 ... undone=81`, all `outbox_not_compensated` (plan `:343-346`). Lesson: a checker needs its own failing test for every rule, and a
+missing action is harder to see than a wrong one."
+
+### Tradeoffs and limitations to admit openly
+
+- The sink is synthetic and honours the idempotency key; a real provider's treatment of a retraction, including one
+  for a key it never saw or one arriving first, is not tested (results `:43-44`, 0011 `:89-92`).
+- The expected-retraction rule is partly circular (above), and `effect_compensation_order` only compares the
+  synthetic sink's own sequence numbers (results `:49-50`).
+- U1 and U2 had `cancellations=0` by construction: the harness waits until no outbox row is pending before the undo
+  phase (`cmd/chaos/main.go:384`) and undo cancels only a pending never-claimed row (`internal/admin/undo.go:427-428`).
+  Cancel was measured only in U3, which has no relay (results `:165-170`). `outbox_rows` counts the original
+  messages, not retractions (results `:92-93`).
+- `retractions_unmatched` was 0 in all runs, but no run had an `outbox_dead` original, so that path is covered
+  only by unit and DB tests (results `:56-59`).
+- The UI branch that shows undo outcomes is untested (results `:61-62`, plan UC-d `:361`).
+- Undo still does not compensate the ledger (results `:60`).
+- Relayguard runs carry extra `changelog_*`, `outbox_*` and `effect_*` checks (results `:52`; there is no naive
+  run to compare against here).
+- U1 seed 9 took 1m0.529s against 12.177 s to 47.997 s for the other seeds; not investigated (results `:78-79`).
+- The lock-wait cost of undo on the relay was not measured (0011 `:69-71`).
+
+### What I'd do next
+
+- Add a chaos run where an original is `dead`, so `retractions_unmatched` is exercised outside unit tests (author's
+  reasoning, from the limitation above; not planned).
+- Run cancel under load with a live relay, so the cancel-versus-claim race is covered by more than DB tests (author's
+  reasoning; not planned).
+- Add a UI test for the undo-outcome branch (author's reasoning; not planned).
 

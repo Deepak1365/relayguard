@@ -982,6 +982,32 @@ main level with origin. This Status edit is committed with 7a (step 7's first co
   (UC-d, Q12) -> limitations; UC-e red proof = the "before", cite CI run 46450217901) -> reviewer (Opus) -> 0011 +
   pointer lines + README :211/:256 (implementer sonnet) -> reviewer -> interview-coach -> reviewer -> ticks ->
   commit + push (user OK).
+  2026-11-30 (session 31): UC-f evidence DONE (experiment-runner sonnet) from clean 3629984 (chaos/worker/relay
+  vcs.modified=false; receiver via `dev.ps1 receiver` = go run), each run once, all exit 0: U1 `RESULT target=relayguard
+  seeds=20 failing_seeds=0 violations=0 restarts=468 hard_kills=243 undone=1521 undo_refusals=0 undo_skipped=0
+  compensations=1521 cancellations=0 retractions_unmatched=0 outbox_rows=1521 raw_deliveries=1794 effects=1521
+  duplicates_absorbed=273 relay_restarts=499 relay_kills=84` (538 s); U2 `... seeds=5 ... violations=0 ... undone=385
+  undo_refusals=202 ... compensations=385 cancellations=0 ...` (178 s); U3 `... seeds=5 ... violations=0 ... undone=387
+  ... compensations=0 cancellations=387 retractions_unmatched=0` (24 s); R1 1-3 / R3 1-3 0 viol (scratchpad smoke). No
+  outbox_dead. U1 seed 9 took 1m0.529s (not investigated); ~6 h 19 min real gap between U3 and R1 (likely sleep; no run
+  spans it). Raw: scratchpad of session e21e1d31-..., ucf/. Lead verified RESULT lines + cmp of results/undo-comp-*.md.
+  Results doc review r1 (Opus) CHANGES REQUIRED (2 blocking: outbox_rows = originals not retractions; cancellations=0
+  cause = pre-undo WaitOutboxIdle main.go:384 + planOutbox undo.go:427-428) -> all 10 findings applied by the lead with
+  the reviewer's wording, no r2. 0011 + README (:211, :256 rewritten, new "Undo compensation" section, 0001-0011) +
+  pointer lines (0008 Consequences, phase9-results O3, interview-notes x3) drafted (implementer sonnet); review (Opus)
+  APPROVED, its 4 should-fix + 3 nits applied by the lead (no r2 needed).
+  Handoff (2026-11-30, session 31): ALL UNCOMMITTED: docs/undo-compensation-results.md, results/undo-comp-{u1,u2,u3}.md,
+  docs/decisions/0011-undo-compensation.md (new), README.md, docs/decisions/0008-transactional-outbox.md,
+  docs/phase9-results.md, docs/interview-notes.md (pointer lines), CLAUDE.md. No agents or project processes running;
+  ports free; dev DB reset. EXACT NEXT STEP: interview-coach (sonnet) appends an "Undo compensation" section to
+  docs/interview-notes.md (plan "Likely interview questions" list, cite results doc/0011/code only) -> reviewer (Opus)
+  -> tick ROADMAP UC-f + Undo compensation DONE -> commit (docs only, no /verify) + push (user OK both).
+  2026-11-30 (session 32): interview-coach (sonnet) appended "## Undo compensation: retracting sent side effects" to
+  docs/interview-notes.md; review (Opus) CHANGES REQUIRED (0 blocking; should-fix: checker-independence explanation
+  was wrong -> sink judges observed deliveries, expected set still from DB status; UI-untested citation -> plan UC-d
+  :361; bug-proof = two runs undone=80/81; nits: citations for attempts/replay/undo_once, attempts > 0) -> all applied
+  by the lead with the reviewer's wording, no r2 (reviewer said none needed). ROADMAP UC-f ticked, UNDO COMPENSATION
+  DONE. Nothing else planned (open future work: timed demo rehearsal, Phase 10 scaling limit cause).
 - Model policy ADOPTED by the user 2026-11-14 (see Token discipline, Agent models). Conserve tokens wherever possible.
 - Incident (2026-11-13): the experiment-runner ran `taskkill /IM python.exe` to kill a stray interactive python it
   started (it said it was the only python.exe). Told the user. Brief runners: never kill by image name.

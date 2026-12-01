@@ -103,3 +103,4 @@ Only the points marked "plan" come from docs/phase9-plan.md; the rest is the aut
   (docs/phase9-results.md caveats). The poison "no effects" expectation in O2 rests on the checker, not on a separate
   sink query.
 - Each results run is one sample of a wall-clock-timed fault schedule, not proof of absence of bugs.
+- 2026-11-30: undo no longer leaves the outbox alone (the "Undo cannot unsend" item above): it cancels unclaimed messages, refuses while one is in flight and enqueues a retraction for sent or dead ones; it still cannot unsend a delivered message. See docs/undo-compensation-results.md and docs/decisions/0011-undo-compensation.md.

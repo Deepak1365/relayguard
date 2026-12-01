@@ -107,6 +107,8 @@ RESULT target=relayguard seeds=5 failing_seeds=0 violations=0 restarts=79 hard_k
 The RESULT line has no field named `undo_outbox_changed`. The undo-vs-outbox check is a violation kind of that name (kind `undo_outbox_changed`,
 internal/sim/outbox_check.go:58; snapshot comparison in cmd/chaos/main.go:465-467: undo must never touch the outbox or the consumer); with `violations=0` and every Kinds cell `-`, it fired 0 times. Hypothesis (0 violations, 0 refusals) met: `undo_refusals=0`.
 
+- 2026-11-30: the rule O3 checked (undo never touches the outbox or the sink) was narrowed afterwards, because undo now cancels or retracts outbox messages, see docs/undo-compensation-results.md and docs/decisions/0011-undo-compensation.md.
+
 ## O4: lost-ack only, no crashes, seeds 1-5
 
 Command, as recorded in the result file's `Command:` line (only the `-out` path shortened):

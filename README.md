@@ -63,7 +63,7 @@ flowchart LR
   a supervisor that crashes and hard-kills the worker (and relay), and an invariant checker. The same harness runs
   against the naive receiver, which is how the comparison below is made.
 
-Design decisions with alternatives: [docs/decisions/](docs/decisions/) (0001 to 0010).
+Design decisions with alternatives: [docs/decisions/](docs/decisions/) (0001 to 0011).
 
 ## Results
 
@@ -208,8 +208,9 @@ The chaos harness has its own in-process synthetic sink (`-outbox`, `-supervise-
 Caveats (phase9-results.md:38-44, :170-178, :209-217): the sink is synthetic and honours keys; "0 duplicates" means 0
 duplicate effects (raw duplicate deliveries are measured separately and absorbed by the key); the naive sender is keyless
 and never retries, so the gap does not isolate the key; relayguard runs carry extra `changelog_*`/`outbox_*` checks
-and stricter `effect_*` rules, so violation totals are not like-for-like (phase9-results.md:42); one run each. Undo reverts database state only: it cannot unsend an email or HTTP call
-(docs/decisions/0008-transactional-outbox.md:83). Numbers: Results table above.
+and stricter `effect_*` rules, so violation totals are not like-for-like (phase9-results.md:42); one run each. Undo reverts database state and, since 2026-11-30, compensates the outbox (cancel an unclaimed message,
+refuse while one is in flight, queue a retraction for a sent or dead one); a retraction is a follow-up message, not an
+unsend of an email or HTTP call (docs/decisions/0011-undo-compensation.md). Numbers: Results table above.
 
 Results and limits: [docs/phase9-results.md](docs/phase9-results.md). Design and alternatives:
 [docs/decisions/0008-transactional-outbox.md](docs/decisions/0008-transactional-outbox.md).
@@ -237,6 +238,15 @@ Results and limits: [docs/phase10-results.md](docs/phase10-results.md). Design:
 [docs/decisions/0009-concurrent-workers-lock-order.md](docs/decisions/0009-concurrent-workers-lock-order.md) and
 [docs/decisions/0010-horizontal-workers-and-load.md](docs/decisions/0010-horizontal-workers-and-load.md).
 
+## Undo compensation
+
+Undo now also handles the outbox: it cancels a message that was never claimed, refuses while one is in flight, and
+queues a retraction (`undo_notice`) for a sent or dead one, all in the undo's transaction. Checked against the SYNTHETIC
+sink; a retraction is a follow-up message, not an unsend. The checker derives which retractions are owed from the DB
+status of each original, so that expectation is partly circular. Results and limits:
+[docs/undo-compensation-results.md](docs/undo-compensation-results.md). Design and alternatives:
+[docs/decisions/0011-undo-compensation.md](docs/decisions/0011-undo-compensation.md).
+
 ## Limitations
 
 - **Synthetic everywhere.** Events are hand-written fixtures or seeded generated histories, and the consumer is a
@@ -253,8 +263,10 @@ Results and limits: [docs/phase10-results.md](docs/phase10-results.md). Design:
   incomparable to local runs (phase8-results.md:11-15).
 - **One sample of a timed fault schedule is not proof.** A chaos pass shows no violation in that run, not the absence of
   bugs (phase10-results.md:73-90; phase6-results.md:350: each experiment was run once).
-- **Undo cannot unsend.** It reverts the database rows recorded in `change_log`; the outbox and the consumer are left
-  alone. Compensation messages are out of scope (decisions/0008-transactional-outbox.md:83-84).
+- **Undo cannot unsend.** It reverts the database rows recorded in `change_log` and compensates the outbox: an
+  unclaimed message is cancelled, an in-flight one makes the undo refuse, a sent or dead one gets a retraction message.
+  A retraction is a follow-up, not an unsend, and the ledger is not compensated (decisions/0011-undo-compensation.md;
+  undo-compensation-results.md, "What these runs are, and are not").
 - **No login on the dashboard.** Loopback-only plus browser-side defences; anyone with a shell or browser on this machine
   can replay or undo (decisions/0006-dashboard-localhost-security.md:76).
 - **Load limits unmeasured.** Why 8 workers gave a sub-linear speedup in L1, and why the L2 backlog grew at 407 events/s
